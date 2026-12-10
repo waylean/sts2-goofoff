@@ -119,7 +119,211 @@ const S = {
   prevPhaseBeforeSetup: null,
   optGroup: 0,
   transformMap: null,
+  stealthLog: (() => {
+    try { const v = localStorage.getItem("sts2_stealth_log"); return v === null ? true : v === "1"; } catch { return true; }
+  })(),
+  stealthInspect: false,
+  codeFileIdx: 0,
+  codeLine: 6,
 };
+
+/* =========================================================
+   代码覆盖隐匿视图（默认开启，按 l / 点 log 切换打牌记录）
+   ========================================================= */
+const CODE_FILES = [
+  {
+    name: "dag-runner.ts",
+    path: "src/scheduler/dag-runner.ts",
+    startLine: 38,
+    lines: [
+      '<span class="ck">import</span> { <span class="ct">StageNode</span>, <span class="ct">TraceSpan</span>, <span class="ct">CacheDigest</span> } <span class="ck">from</span> <span class="cs">"./types"</span>;',
+      '<span class="ck">import</span> { <span class="cf">computeDigest</span>, <span class="cf">verifyArtifact</span> } <span class="ck">from</span> <span class="cs">"../cache/artifact-store"</span>;',
+      '',
+      '<span class="ck">export interface</span> <span class="ct">SchedulerOptions</span> {',
+      '  <span class="ck">readonly</span> maxConcurrency: <span class="ct">number</span>;',
+      '  <span class="ck">readonly</span> failFast: <span class="ct">boolean</span>;',
+      '  <span class="ck">readonly</span> cacheMode: <span class="cs">"strict"</span> | <span class="cs">"local"</span> | <span class="cs">"off"</span>;',
+      '}',
+      '',
+      '<span class="ck">export async function</span> <span class="cf">executeDag</span>(nodes: <span class="ct">StageNode</span>[], opts: <span class="ct">SchedulerOptions</span>): <span class="ct">Promise</span>&lt;<span class="ct">TraceSpan</span>[]&gt; {',
+      '  <span class="ck">const</span> indegree = <span class="ck">new</span> <span class="ct">Map</span>&lt;<span class="ct">string</span>, <span class="ct">number</span>&gt;();',
+      '  <span class="ck">const</span> ready: <span class="ct">StageNode</span>[] = [];',
+      '  <span class="ck">const</span> spans: <span class="ct">TraceSpan</span>[] = [];',
+      '',
+      '  <span class="ck">for</span> (<span class="ck">const</span> node <span class="ck">of</span> nodes) {',
+      '    indegree.<span class="cf">set</span>(node.id, node.deps.length);',
+      '    <span class="ck">if</span> (node.deps.length === <span class="cn">0</span>) ready.<span class="cf">push</span>(node);',
+      '  }',
+      '',
+      '  <span class="cc">// Drain frontier with bounded worker pool and content-addressed cache</span>',
+      '  <span class="ck">while</span> (ready.length &gt; <span class="cn">0</span>) {',
+      '    <span class="ck">const</span> batch = ready.<span class="cf">splice</span>(<span class="cn">0</span>, opts.maxConcurrency);',
+      '    <span class="ck">const</span> settled = <span class="ck">await</span> <span class="ct">Promise</span>.<span class="cf">all</span>(batch.<span class="cf">map</span>(<span class="ck">async</span> (stage) =&gt; {',
+      '      <span class="ck">const</span> t0 = performance.<span class="cf">now</span>();',
+      '      <span class="ck">const</span> digest: <span class="ct">CacheDigest</span> = <span class="ck">await</span> <span class="cf">computeDigest</span>(stage.inputs);',
+      '      <span class="ck">const</span> hit = opts.cacheMode !== <span class="cs">"off"</span> &amp;&amp; <span class="ck">await</span> <span class="cf">verifyArtifact</span>(digest);',
+      '      <span class="ck">if</span> (!hit) <span class="ck">await</span> stage.<span class="cf">run</span>({ digest, signal: stage.abortSignal });',
+      '      <span class="ck">return</span> { id: stage.id, cached: hit, ms: <span class="ct">Math</span>.<span class="cf">round</span>(performance.<span class="cf">now</span>() - t0) };',
+      '    }));',
+      '    spans.<span class="cf">push</span>(...settled);',
+      '  }',
+      '  <span class="ck">return</span> spans;',
+      '}',
+    ],
+  },
+  {
+    name: "trace-collector.ts",
+    path: "src/runtime/trace-collector.ts",
+    startLine: 112,
+    lines: [
+      '<span class="ck">export class</span> <span class="ct">TraceCollector</span> {',
+      '  <span class="ck">private readonly</span> ring: <span class="ct">MetricSample</span>[] = [];',
+      '  <span class="ck">private</span> head = <span class="cn">0</span>;',
+      '  <span class="ck">private</span> dropped = <span class="cn">0</span>;',
+      '',
+      '  <span class="cf">constructor</span>(<span class="ck">private readonly</span> capacity = <span class="cn">2048</span>) {}',
+      '',
+      '  <span class="ck">public</span> <span class="cf">record</span>(span: <span class="ct">MetricSample</span>): <span class="ct">void</span> {',
+      '    <span class="ck">if</span> (this.ring.length &lt; this.capacity) {',
+      '      this.ring.<span class="cf">push</span>(span);',
+      '    } <span class="ck">else</span> {',
+      '      this.ring[this.head] = span;',
+      '      this.head = (this.head + <span class="cn">1</span>) % this.capacity;',
+      '      this.dropped++;',
+      '    }',
+      '  }',
+      '',
+      '  <span class="cc">// Compute streaming p95 latency without sorting full history</span>',
+      '  <span class="ck">public</span> <span class="cf">summarize</span>(windowMs = <span class="cn">60_000</span>): <span class="ct">WindowReport</span> {',
+      '    <span class="ck">const</span> cutoff = <span class="ct">Date</span>.<span class="cf">now</span>() - windowMs;',
+      '    <span class="ck">const</span> values = this.ring.<span class="cf">filter</span>((s) =&gt; s.ts &gt;= cutoff).<span class="cf">map</span>((s) =&gt; s.durationMs);',
+      '    values.<span class="cf">sort</span>((a, b) =&gt; a - b);',
+      '    <span class="ck">const</span> idx = <span class="ct">Math</span>.<span class="cf">min</span>(values.length - <span class="cn">1</span>, <span class="ct">Math</span>.<span class="cf">floor</span>(values.length * <span class="cn">0.95</span>));',
+      '    <span class="ck">return</span> { count: values.length, p95: values[idx] ?? <span class="cn">0</span>, dropped: this.dropped };',
+      '  }',
+      '}',
+    ],
+  },
+  {
+    name: "artifact-store.ts",
+    path: "src/cache/artifact-store.ts",
+    startLine: 64,
+    lines: [
+      '<span class="ck">import</span> { <span class="cf">createHash</span> } <span class="ck">from</span> <span class="cs">"node:crypto"</span>;',
+      '<span class="ck">import</span> fs <span class="ck">from</span> <span class="cs">"node:fs/promises"</span>;',
+      '',
+      '<span class="ck">export async function</span> <span class="cf">computeDigest</span>(files: <span class="ct">string</span>[]): <span class="ct">Promise</span>&lt;<span class="ct">string</span>&gt; {',
+      '  <span class="ck">const</span> hash = <span class="cf">createHash</span>(<span class="cs">"sha256"</span>);',
+      '  <span class="ck">for</span> (<span class="ck">const</span> file <span class="ck">of</span> [...files].<span class="cf">sort</span>()) {',
+      '    <span class="ck">const</span> stat = <span class="ck">await</span> fs.<span class="cf">stat</span>(file);',
+      '    hash.<span class="cf">update</span>(`${file}:${stat.size}:${stat.mtimeMs}`);',
+      '  }',
+      '  <span class="ck">return</span> hash.<span class="cf">digest</span>(<span class="cs">"hex"</span>).<span class="cf">slice</span>(<span class="cn">0</span>, <span class="cn">16</span>);',
+      '}',
+      '',
+      '<span class="ck">export async function</span> <span class="cf">evictLruEntries</span>(rootDir: <span class="ct">string</span>, limitBytes: <span class="ct">number</span>): <span class="ct">Promise</span>&lt;<span class="ct">number</span>&gt; {',
+      '  <span class="ck">const</span> entries = <span class="ck">await</span> <span class="cf">listManifests</span>(rootDir);',
+      '  entries.<span class="cf">sort</span>((a, b) =&gt; a.lastAccessMs - b.lastAccessMs);',
+      '  <span class="ck">let</span> total = entries.<span class="cf">reduce</span>((acc, e) =&gt; acc + e.bytes, <span class="cn">0</span>);',
+      '  <span class="ck">let</span> removed = <span class="cn">0</span>;',
+      '  <span class="ck">for</span> (<span class="ck">const</span> entry <span class="ck">of</span> entries) {',
+      '    <span class="ck">if</span> (total &lt;= limitBytes) <span class="ck">break</span>;',
+      '    <span class="ck">await</span> fs.<span class="cf">rm</span>(entry.path, { recursive: <span class="ck">true</span>, force: <span class="ck">true</span> });',
+      '    total -= entry.bytes;',
+      '    removed++;',
+      '  }',
+      '  <span class="ck">return</span> removed;',
+      '}',
+    ],
+  },
+];
+
+function renderCodeCover() {
+  const tabsEl = $("cc-files");
+  const bodyEl = $("cc-body");
+  if (!tabsEl || !bodyEl) return;
+  const f = CODE_FILES[S.codeFileIdx % CODE_FILES.length];
+  tabsEl.innerHTML = "";
+  CODE_FILES.forEach((cf, idx) => {
+    const t = document.createElement("span");
+    t.className = "cc-tab" + (idx === S.codeFileIdx ? " on" : "");
+    t.textContent = cf.name;
+    t.title = cf.path;
+    t.onclick = () => { S.codeFileIdx = idx; S.codeLine = 6; renderCodeCover(); };
+    tabsEl.appendChild(t);
+  });
+  const curIdx = S.codeLine % f.lines.length;
+  const isCompact = document.body.classList.contains("stealth-compact");
+  const start = isCompact ? Math.max(0, Math.min(curIdx - 2, f.lines.length - 6)) : 0;
+  const end = isCompact ? Math.min(f.lines.length, start + 6) : f.lines.length;
+  let html = "";
+  for (let i = start; i < end; i++) {
+    const lnNo = f.startLine + i;
+    html += '<div class="cln' + (i === curIdx ? " cur" : "") + '">' +
+      '<span class="lnno">' + lnNo + '</span>' +
+      '<span class="src">' + (f.lines[i] || " ") + "</span></div>";
+  }
+  bodyEl.innerHTML = html;
+  const bp = $("cc-bp");
+  if (bp) {
+    const mem = (61.4 + ((S.codeLine * 1.7) % 14)).toFixed(1);
+    bp.textContent = "● step · " + f.path + ":" + (f.startLine + curIdx) + " · heap=" + mem + "MB · 0 errors";
+  }
+}
+
+function stepCodeCover() {
+  const f = CODE_FILES[S.codeFileIdx % CODE_FILES.length];
+  let next = (S.codeLine + 1) % f.lines.length;
+  for (let tries = 0; tries < 4 && !f.lines[next]; tries++) next = (next + 1) % f.lines.length;
+  S.codeLine = next;
+  if (S.stealthLog) renderCodeCover();
+}
+
+function clearCurView() {
+  const box = $("log");
+  if (!box) return;
+  box.querySelectorAll(".cur-view").forEach((el) => el.classList.remove("cur-view"));
+}
+
+function markCurViewSince(anchor) {
+  const box = $("log");
+  if (!box) return;
+  let n = anchor ? anchor.nextElementSibling : box.firstElementChild;
+  while (n) {
+    if (!n.classList.contains("usr")) n.classList.add("cur-view");
+    n = n.nextElementSibling;
+  }
+}
+
+function syncStealthView() {
+  const btn = $("btn-log");
+  document.body.classList.remove("stealth-full", "stealth-compact");
+  if (!S.stealthLog) {
+    if (btn) {
+      btn.classList.add("on");
+      btn.textContent = "log●";
+      btn.title = "点击隐藏打牌记录并覆盖代码 (l)";
+    }
+    scrollBottom();
+    return;
+  }
+  if (btn) {
+    btn.classList.remove("on");
+    btn.textContent = "log";
+    btn.title = "已隐匿打牌记录 · 点击或按 l 查看完整记录";
+  }
+  const inCombatFull = S.phase === "combat" && !S.stealthInspect;
+  document.body.classList.add(inCombatFull ? "stealth-full" : "stealth-compact");
+  renderCodeCover();
+  if (!inCombatFull) scrollBottom();
+}
+
+function toggleStealthLog(forceState) {
+  S.stealthLog = forceState != null ? Boolean(forceState) : !S.stealthLog;
+  S.stealthInspect = false;
+  try { localStorage.setItem("sts2_stealth_log", S.stealthLog ? "1" : "0"); } catch {}
+  syncStealthView();
+}
 
 function persistPrefs(patch) {
   Object.assign(S.cfg, patch);
@@ -1014,6 +1218,9 @@ function toggleModifier(modId) {
 function showCharSelect(allowCancel) {
   if (S.phase !== "setup") S.prevPhaseBeforeSetup = S.phase;
   S.phase = "setup";
+  S.stealthInspect = false;
+  clearCurView();
+  const viewAnchor = $("log").lastElementChild;
   const chars = getCatalogCharacters();
   S.sel = chars;
   const canCancel = !!allowCancel && !!(S.st && S.st.decision && S.st.decision !== "game_over");
@@ -1125,6 +1332,8 @@ function showCharSelect(allowCancel) {
     cancelEl.onclick = () => cancelCharSelect();
     $("log").appendChild(cancelEl);
   }
+  markCurViewSince(viewAnchor);
+  syncStealthView();
 
   trim();
   renderPanel(S.st);
@@ -1513,14 +1722,20 @@ async function refreshMultiTransformPreviews() {
 async function apply(st) {
   S.prev = S.st;
   S.st = st;
+  S.stealthInspect = false;
   if (st && st._meta) S.runMeta = st._meta;
   const d = st.decision || st.type;
   if (S.prev) afterCombat(S.prev, st);
+  stepCodeCover();
 
   if (st.type === "error") {
     S.phase = "error";
+    clearCurView();
+    const anchor = $("log").lastElementChild;
     line("err", esc(st.message || "engine error"), "t-err");
+    markCurViewSince(anchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1529,6 +1744,8 @@ async function apply(st) {
     S.phase = "combat";
     if (!wasCombat) {
       S.targetIdx = 0;
+      S.codeFileIdx = (S.codeFileIdx + 1) % CODE_FILES.length;
+      S.codeLine = 5;
       checkpoint();
       line("combat", "enter combat · round " + st.round + " · energy " + st.energy + "/" + st.max_energy, "t-combat");
       (st.enemies || []).forEach((e) => {
@@ -1538,8 +1755,12 @@ async function apply(st) {
       clampTargetIdx(st.enemies || []);
     }
     renderPanel(st);
+    syncStealthView();
     return;
   }
+
+  clearCurView();
+  const viewAnchor = $("log").lastElementChild;
 
   if (d === "event_choice") {
     S.phase = "event";
@@ -1548,7 +1769,9 @@ async function apply(st) {
       line("event", '<span class="event-desc">' + esc(stripRich(st.description)) + "</span>", "t-io");
     }
     renderOptions(st, "event");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1566,7 +1789,9 @@ async function apply(st) {
       " · floor " + (st.context?.floor || "?") + " · select next node", "t-map");
     await showMap();
     renderOptions(st, "map");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1586,7 +1811,9 @@ async function apply(st) {
     const hasCards = (st.cards || []).length > 0;
     line("reward", (hasCards ? "card reward · choose one" : "待领取战利品（药水栏已满）") + esc(remTxt), "t-reward");
     renderOptions(st, "reward");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1601,7 +1828,9 @@ async function apply(st) {
     line("select", promptTxt + "需选 " + minS + "–" + max + " 张 · 共 " + cards.length +
       " 张 <span class='dim'>" + (isCamp ? "(↑ 为升级对比，悬停看详情)" : "(悬停卡牌自动显示升级/变化预测)") + "</span>", "t-reward");
     renderOptions(st, "select");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1609,7 +1838,9 @@ async function apply(st) {
     S.phase = "bundle";
     line("select", "bundle_select · " + ((st.bundles || []).length) + " bundles", "t-reward");
     renderOptions(st, "select");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1617,7 +1848,9 @@ async function apply(st) {
     S.phase = "rest";
     line("rest", "rest site", "t-io");
     renderOptions(st, "rest");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1626,14 +1859,18 @@ async function apply(st) {
     const title = st.shop_title || (st.is_blitz_shop ? "闪电战商店" : "merchant");
     line("shop", esc(title) + (st.is_fake_merchant ? ' <span class="dim">· 假遗物商店（可购买或扔臭药水开战）</span>' : ""), "t-io");
     renderOptions(st, "shop");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
   if (d === "crystal_sphere") {
     S.phase = "crystal_sphere";
     renderCrystalSphere(st);
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
@@ -1649,12 +1886,16 @@ async function apply(st) {
     line("run", "结算 · hp " + (p.hp ?? 0) + "/" + (p.max_hp ?? "?") +
       " · gold " + (p.gold ?? 0) + "g · 牌组 " + (p.deck_size ?? 0) + " 张 · 遗物 " + ((p.relics || []).length) + " 件" +
       ' · <span class="o">按 n 或点 new 选人重开</span>', "t-io");
+    markCurViewSince(viewAnchor);
     renderPanel(st);
+    syncStealthView();
     return;
   }
 
   line("io", esc(d), "t-io");
+  markCurViewSince(viewAnchor);
   renderPanel(st);
+  syncStealthView();
 }
 
 function afterCombat(prev, next) {
@@ -1960,14 +2201,23 @@ function refreshOptions() {
    交互式 SVG DAG 地图
    ========================================================= */
 async function showMap(forceMode) {
+  const manualInspect = S.phase === "combat";
+  if (manualInspect) clearCurView();
+  const anchor = manualInspect ? $("log").lastElementChild : null;
   const r = await api({ cmd: "get_map" });
   if (!r || r.type === "error") {
     line("map", "取地图失败 · " + esc(r?.message || "no map"), "t-err");
+    if (manualInspect) { markCurViewSince(anchor); S.stealthInspect = true; syncStealthView(); }
     return;
   }
   S.lastMap = r;
   const selectable = S.st?.decision === "map_select" ? (S.st.choices || []) : [];
   drawMap(r, selectable, forceMode || S.cfg.mapMode);
+  if (manualInspect) {
+    markCurViewSince(anchor);
+    S.stealthInspect = true;
+    syncStealthView();
+  }
 }
 
 function buildMapGraph(map, selectable) {
@@ -2572,6 +2822,9 @@ async function rollback() {
 function showDeck() {
   const deck = S.st?.player?.deck || [];
   if (!deck.length) { line("deck", "当前状态未携带牌组数据", "t-io"); return; }
+  const manualInspect = S.phase === "combat";
+  if (manualInspect) clearCurView();
+  const anchor = manualInspect ? $("log").lastElementChild : null;
   const groups = {};
   deck.forEach((c) => {
     const cost = c.costs_x ? "X" : (c.cost == null ? "?" : String(c.cost));
@@ -2591,6 +2844,11 @@ function showDeck() {
     }).join("  ");
     line("deck", '<span class="y">' + cost + "费</span>  " + html, "t-deck");
   });
+  if (manualInspect) {
+    markCurViewSince(anchor);
+    S.stealthInspect = true;
+    syncStealthView();
+  }
 }
 
 async function attachCoachContext() {
@@ -2697,6 +2955,7 @@ function runCommand(text) {
   }
 
   if (/^\/?(reload|restart)$/.test(low)) { reloadEngine(); return; }
+  if (/^\/?(log|logs|stealth|l)$/.test(low)) { toggleStealthLog(); return; }
   if (/^\/?(view|work)$/.test(low)) { togglePanic(true); return; }
   if (/^\/?(map|m)(\s+local|\s+full)?$/.test(low)) {
     const mm = low.match(/\b(local|full)\b/);
@@ -2791,6 +3050,7 @@ function togglePanic(force) {
 $("btn-map").onclick = () => showMap("full");
 $("btn-peek").onclick = () => showPeek();
 $("btn-deck").onclick = () => showDeck();
+$("btn-log").onclick = () => toggleStealthLog();
 $("btn-undo").onclick = () => undoStep();
 $("btn-retry").onclick = () => retryRoom();
 $("btn-back").onclick = () => rollback();
@@ -3090,6 +3350,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "r" || e.key === "R") { e.preventDefault(); retryRoom(); return; }
   if (e.key === "b" || e.key === "B") { e.preventDefault(); rollback(); return; }
   if (e.key === "d" || e.key === "D") { e.preventDefault(); showDeck(); return; }
+  if (e.key === "l" || e.key === "L") { e.preventDefault(); toggleStealthLog(); return; }
   if (e.key === "n" || e.key === "N") { e.preventDefault(); showCharSelect(true); return; }
   if (e.key === "t" || e.key === "T") {
     const enemies = S.st?.enemies || [];

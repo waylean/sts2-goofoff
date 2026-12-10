@@ -74,7 +74,59 @@ body{
 .tbtn.ready{color:var(--yellow);border-color:color-mix(in srgb,var(--yellow) 45%,var(--line))}
 .tbtn:disabled{opacity:.38;cursor:default}
 
-/* ---------- transcript ---------- */
+/* ---------- transcript & stealth code cover ---------- */
+#log-stage{
+  flex:1 1 auto;min-height:80px;display:flex;flex-direction:column;overflow:hidden;
+}
+#code-cover{
+  display:none;flex-direction:column;overflow:hidden;
+  background:var(--bg);font:11.5px/1.62 var(--mono);color:var(--fg);
+}
+body.stealth-full #code-cover{display:flex;flex:1 1 auto;min-height:80px}
+body.stealth-full #log{display:none}
+body.stealth-compact #code-cover{
+  display:flex;flex:0 0 auto;max-height:132px;
+  border-bottom:1px solid var(--line);margin-bottom:4px;padding-bottom:3px;
+}
+body.stealth-compact #log > *:not(.cur-view){display:none !important}
+#code-cover .cc-tabs{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:2px 4px 4px;border-bottom:1px solid var(--line);font-size:10.5px;color:var(--dim);
+  flex:0 0 auto;
+}
+#code-cover .cc-files{display:flex;align-items:center;gap:6px;overflow:hidden}
+#code-cover .cc-tab{
+  padding:1px 6px;border-radius:3px;cursor:pointer;color:var(--dim);white-space:nowrap;
+  border:1px solid transparent;
+}
+#code-cover .cc-tab:hover{color:var(--fg);background:var(--bg2)}
+#code-cover .cc-tab.on{color:var(--fg);background:var(--bg2);border-color:var(--line)}
+#code-cover .cc-meta{color:var(--dim2);font-size:10px;white-space:nowrap;flex:0 0 auto}
+#code-cover .cc-body{
+  flex:1 1 auto;overflow-y:auto;overflow-x:hidden;padding:4px 2px;
+}
+#code-cover .cc-body::-webkit-scrollbar{width:6px}
+#code-cover .cc-body::-webkit-scrollbar-thumb{background:var(--line2);border-radius:4px}
+#code-cover .cln{
+  display:flex;white-space:pre;line-height:1.58;padding:0 4px;border-radius:2px;
+}
+#code-cover .cln.cur{
+  background:color-mix(in srgb,var(--blue) 12%,var(--bg2));
+  box-shadow:inset 2px 0 0 var(--orange);
+}
+#code-cover .cln .lnno{
+  width:2.8em;text-align:right;padding-right:10px;color:var(--dim2);flex:0 0 auto;font-size:10.5px;
+}
+#code-cover .cln.cur .lnno{color:var(--orange)}
+#code-cover .cln .src{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#code-cover .ck{color:var(--purple)} #code-cover .ct{color:var(--cyan)} #code-cover .cf{color:var(--blue)}
+#code-cover .cs{color:var(--green)} #code-cover .cn{color:var(--yellow)} #code-cover .cc{color:var(--dim)}
+#code-cover .cc-foot{
+  flex:0 0 auto;display:flex;justify-content:space-between;align-items:center;
+  padding:3px 6px 1px;border-top:1px solid var(--line);font-size:10.5px;color:var(--dim);
+}
+body.stealth-compact #code-cover .cc-foot{display:none}
+.tbtn.on{color:var(--green);border-color:color-mix(in srgb,var(--green) 45%,var(--line));background:var(--bg3)}
 #log{
   flex:1 1 auto;min-height:80px;overflow-y:auto;overflow-x:hidden;
   padding:4px 4px 4px 0;font-size:12px;line-height:1.68;
@@ -356,6 +408,7 @@ body{
       <button class="tbtn" id="btn-map" title="全图 (m)">map</button>
       <button class="tbtn" id="btn-peek" title="牌堆与洗牌预测 (p)">peek</button>
       <button class="tbtn" id="btn-deck" title="牌组 (d)">deck</button>
+      <button class="tbtn" id="btn-log" title="切换代码隐匿 / 打牌记录 (l)">log</button>
       <button class="tbtn" id="btn-undo" title="退回上一步 / 上一张牌 (u)">undo</button>
       <button class="tbtn" id="btn-retry" title="重打本场战斗 (r)">retry</button>
       <button class="tbtn" id="btn-back" title="退回地图 (b)">map↩</button>
@@ -366,7 +419,20 @@ body{
     </div>
   </header>
 
-  <main id="log"></main>
+  <div id="log-stage">
+    <section id="code-cover" aria-hidden="true">
+      <div class="cc-tabs">
+        <div class="cc-files" id="cc-files"></div>
+        <span class="cc-meta" id="cc-meta">UTF-8 · TypeScript 5.8 · 0 errors</span>
+      </div>
+      <div class="cc-body" id="cc-body"></div>
+      <div class="cc-foot">
+        <span id="cc-bp">● breakpoint · dag-runner.ts:48</span>
+        <span class="dim">press l for logs · Esc for CI view</span>
+      </div>
+    </section>
+    <main id="log"></main>
+  </div>
 
   <section id="panel">
     <div class="row"><span class="pipe">⎿</span><span id="self-line"></span></div>
@@ -382,10 +448,10 @@ body{
   <section id="inputbar">
     <div id="box">
       <span id="prompt">&gt;</span>
-      <input id="cmd" autocomplete="off" spellcheck="false" placeholder="command (1-9, e, u, r, b, m, p, tr, d, n, a0-a10)">
+      <input id="cmd" autocomplete="off" spellcheck="false" placeholder="command (1-9, e, l, u, r, b, m, p, tr, d, n, reload)">
     </div>
     <div id="hint">
-      <div class="l" id="keys"><b>1-9</b> 选/出 &nbsp; <b>e</b> 结束 &nbsp; <b>u</b> 撤回上步 &nbsp; <b>r</b> 重打 &nbsp; <b>b</b> 回图 &nbsp; <b>t</b> 目标 &nbsp; <b>m</b> 全图 &nbsp; <b>p</b> 预测 &nbsp; <b>d</b> 牌组 &nbsp; <b>n</b> 开局 &nbsp; <b>esc</b> 切工作</div>
+      <div class="l" id="keys"><b>1-9</b> 选/出 &nbsp; <b>e</b> 结束 &nbsp; <b>l</b> 记录/代码 &nbsp; <b>u</b> 撤回 &nbsp; <b>r</b> 重打 &nbsp; <b>b</b> 回图 &nbsp; <b>t</b> 目标 &nbsp; <b>m</b> 全图 &nbsp; <b>p</b> 预测 &nbsp; <b>d</b> 牌组 &nbsp; <b>n</b> 开局 &nbsp; <b>esc</b> 老板键</div>
     </div>
   </section>
 </div>

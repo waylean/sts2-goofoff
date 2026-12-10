@@ -110,7 +110,7 @@ if (target === "antigravity") {
       {
         mcpServers: {
           [id]: {
-            command: "${PLUGIN_ROOT}/bin/run-server.sh",
+            command: "./bin/run-server.sh",
             args: [
               "--data_dir=${PLUGIN_DATA}",
               `--config=${cfgPath}`,

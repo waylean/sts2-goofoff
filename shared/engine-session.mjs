@@ -192,6 +192,7 @@ export class HeadlessEngine {
     this.lastState = null;
     this.meta = null;
     this._autoSyncChecked = false;
+    this._resumeAttempted = false;
     this.syncNotice = null;
 
     this.roomCheckpoint = null;
@@ -363,6 +364,53 @@ export class HeadlessEngine {
     this.fallbackCheckpoint = null;
   }
 
+  _removeDiskCheckpoint() {
+    try {
+      if (fs.existsSync(this.checkpointPath)) fs.unlinkSync(this.checkpointPath);
+    } catch {
+      // ignore
+    }
+  }
+
+  async _tryResumeFromDisk(worker) {
+    if (this._resumeAttempted || this.lastState) return;
+    this._resumeAttempted = true;
+    if (!fs.existsSync(this.checkpointPath)) return;
+    let raw = "";
+    try {
+      raw = fs.readFileSync(this.checkpointPath, "utf8");
+    } catch {
+      return;
+    }
+    if (!raw || raw.length < 20) return;
+    try {
+      const state = await worker.send({ cmd: "load_save", json: raw, lang: "zh" });
+      if (state && state.type === "decision" && state.decision && state.decision !== "game_over") {
+        const prefs = this.loadPrefs();
+        this.lastState = state;
+        this.roomCheckpoint = raw;
+        this.fallbackCheckpoint = raw;
+        this.meta = {
+          character: state.player?.character || prefs.character || "Ironclad",
+          gameMode: state.context?.game_mode ?? prefs.gameMode ?? "Standard",
+          isCustom: prefs.isCustom,
+          modifiers: prefs.modifiers || [],
+          ascension: state.context?.ascension ?? prefs.ascension ?? 10,
+        };
+        if (!this.syncNotice) {
+          const act = state.context?.act ?? "?";
+          const floor = state.context?.floor ?? "?";
+          this.syncNotice = { level: "ok", text: `已自动读取上次存档续关 · Act ${act} F${floor}` };
+        }
+        return;
+      }
+      // Finished or invalid checkpoint — clean up so next boot doesn't retry it
+      if (state?.decision === "game_over") this._removeDiskCheckpoint();
+    } catch (err) {
+      this.logs.push(`[WARN] Auto-resume from checkpoint skipped: ${err?.message || err}`);
+    }
+  }
+
   async handleCommand(payload) {
     return this._enqueue(async () => {
       const cmd = payload?.cmd;
@@ -373,6 +421,9 @@ export class HeadlessEngine {
           if (!this.catalog) {
             const cat = await w.send({ cmd: "get_catalog", lang: "zh" });
             if (cat?.type === "catalog") this.catalog = cat;
+          }
+          if (!this.lastState) {
+            await this._tryResumeFromDisk(w);
           }
           const logs = (w.logs.length ? w.logs : this.logs).slice(-200);
           return {
@@ -415,6 +466,7 @@ export class HeadlessEngine {
       if (cmd === "reset") {
         await this._swapFreshWorker();
         this._clearUndoHistory();
+        this._removeDiskCheckpoint();
         this.lastState = null;
         this.meta = null;
         return { type: "reset_ok" };
@@ -495,6 +547,8 @@ export class HeadlessEngine {
 
         const w = await this._swapFreshWorker();
         this._clearUndoHistory();
+        this._removeDiskCheckpoint();
+        this._resumeAttempted = true;
         this.lastState = null;
 
         const state = await w.send({
@@ -549,9 +603,17 @@ export class HeadlessEngine {
           if (res.decision === "map_select") {
             this.actionLog = [];
             this.enterAction = null;
+            const mapCp = await this._captureCheckpoint(w);
+            if (mapCp) this.fallbackCheckpoint = mapCp;
+          } else if (res.decision === "game_over") {
+            this._clearUndoHistory();
+            this._removeDiskCheckpoint();
           } else if (this.roomCheckpoint && this.enterAction) {
             this.actionLog.push({ action: payload.action, args: payload.args || {} });
           }
+        } else if (res.decision === "game_over") {
+          this._clearUndoHistory();
+          this._removeDiskCheckpoint();
         }
         this.lastState = res;
       }

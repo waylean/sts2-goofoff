@@ -638,6 +638,12 @@ async function main() {
     process.exit(0);
   }
 
+  if (init.state && init.state.decision) {
+    T.st = init.state;
+    T.phase = "play";
+    T.cursor = 0;
+  }
+
   await draw();
 
   if (!process.stdin.isTTY) {

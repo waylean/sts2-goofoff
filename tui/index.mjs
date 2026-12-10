@@ -1,0 +1,627 @@
+#!/usr/bin/env node
+/**
+ * Universal Pure-Terminal TUI for sts2-goofoff.
+ * Works inside Claude Code, Codex, DSH, Cursor Terminal, VS Code Terminal, tmux, or any TTY.
+ * Zero external UI deps · Zero LLM tokens · Live split-pane RNG Peek · Instant Esc Boss Key.
+ *
+ * Usage:
+ *   node tui/index.mjs [--name="build-watch"] [--seed=S028] [--character=Fool] [--ascension=10]
+ *   node tui/index.mjs --snapshot --seed=S028   (prints one ANSI frame and exits, great for demos)
+ */
+import readline from "node:readline";
+import { HeadlessEngine } from "../shared/engine-session.mjs";
+
+function parseArgs(argv) {
+  const out = {};
+  for (const a of argv.slice(2)) {
+    if (a.startsWith("--")) {
+      const m = a.match(/^--([^=]+)=(.*)$/);
+      if (m) out[m[1]] = m[2];
+      else out[a.slice(2)] = true;
+    }
+  }
+  return out;
+}
+
+const CLI = parseArgs(process.argv);
+const DISGUISE = CLI.name || process.env.STS2_DISGUISE_NAME || "build-watch";
+
+/* ---------- ANSI helpers ---------- */
+const A = {
+  rst: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  red: "\x1b[31m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  blue: "\x1b[34m",
+  magenta: "\x1b[35m",
+  cyan: "\x1b[36m",
+  white: "\x1b[37m",
+  brightWhite: "\x1b[97m",
+  brightCyan: "\x1b[96m",
+  brightGreen: "\x1b[92m",
+  brightYellow: "\x1b[93m",
+  brightMagenta: "\x1b[95m",
+  brightRed: "\x1b[91m",
+  inv: "\x1b[7m",
+  cls: "\x1b[2J\x1b[H",
+};
+
+const stripAnsi = (s) => String(s || "").replace(/\x1b\[[0-9;]*m/g, "");
+const stripRich = (s) =>
+  String(s == null ? "" : s)
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/\[\/?[a-zA-Z0-9_=#]+\]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+function fillVars(text, vars) {
+  const clean = stripRich(text);
+  if (!vars) return clean;
+  const lower = {};
+  for (const [k, v] of Object.entries(vars)) lower[k.toLowerCase()] = v;
+  return clean.replace(/\{(\w+)(?::[^}]*)?\}/g, (m, k) => {
+    if (vars[k] != null) return vars[k];
+    const v = lower[k.toLowerCase()];
+    return v != null ? v : m;
+  });
+}
+
+function charWidth(ch) {
+  const cp = ch.codePointAt(0);
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function displayWidth(str) {
+  let w = 0;
+  for (const ch of stripAnsi(str)) w += charWidth(ch);
+  return w;
+}
+
+function padRight(str, width) {
+  const cur = displayWidth(str);
+  if (cur >= width) return str;
+  return str + " ".repeat(width - cur);
+}
+
+function wrapText(text, maxW) {
+  const clean = String(text || "");
+  if (maxW < 8) return [clean];
+  const lines = [];
+  for (const para of clean.split("\n")) {
+    let cur = "";
+    let w = 0;
+    for (const ch of para) {
+      const cw = charWidth(ch);
+      if (w + cw > maxW) {
+        lines.push(cur);
+        cur = ch;
+        w = cw;
+      } else {
+        cur += ch;
+        w += cw;
+      }
+    }
+    lines.push(cur);
+  }
+  return lines;
+}
+
+function rarityColor(rar, type) {
+  if (type === "Curse" || rar === "Curse") return A.brightMagenta;
+  if (rar === "Rare") return A.brightYellow;
+  if (rar === "Uncommon") return A.cyan;
+  if (rar === "Ancient" || rar === "Event") return A.brightGreen;
+  return A.brightWhite;
+}
+
+const KW_CN = {
+  Unplayable: "不可用",
+  Ethereal: "虚无",
+  Eternal: "永恒",
+  Exhaust: "消耗",
+  Innate: "固有",
+  Retain: "保留",
+  Sly: "奇巧",
+};
+const KW_DESC = {
+  Unplayable: "不能被打出。",
+  Ethereal: "回合结束时若在手牌中，则被消耗。",
+  Eternal: "不能从牌组中移除或变化。",
+};
+
+function cardCost(c) {
+  if (c?.costs_x) return "X费";
+  if ((c?.keywords || []).includes("Unplayable") || (c?.cost != null && c.cost < 0)) return "不可用";
+  return c?.cost != null ? `${c.cost}费` : "";
+}
+
+function upgStr(c) {
+  if (!c) return "";
+  if (c.upgrade_level > 1) return `${A.brightGreen}+${c.upgrade_level}${A.rst}`;
+  if (c.upgraded || c.upgrade_level === 1) return `${A.brightGreen}+${A.rst}`;
+  return "";
+}
+
+function fmtCard(c, tgtIdx = 0) {
+  const rc = rarityColor(c.rarity, c.type);
+  let dmg = "";
+  if (Array.isArray(c.damage_by_target) && c.damage_by_target.length) {
+    const row = c.damage_by_target.find((r) => r.target_index === tgtIdx) || c.damage_by_target[0];
+    if (row && row.damage != null) {
+      dmg = row.repeat > 1 ? ` ${A.brightRed}${row.damage}×${row.repeat}伤${A.rst}` : ` ${A.brightRed}${row.damage}伤${A.rst}`;
+    }
+  }
+  const tags = [];
+  if (c.replay_count > 0) tags.push(`${A.brightCyan}[重放×${c.replay_count + 1}]${A.rst}`);
+  if (c.enchantment) tags.push(`${A.yellow}[${c.enchantment}]${A.rst}`);
+  if (c.affliction) tags.push(`${A.red}[${c.affliction}]${A.rst}`);
+  return `${rc}${c.name}${A.rst}${upgStr(c)} ${A.dim}(${cardCost(c)})${A.rst}${dmg}${tags.length ? " " + tags.join("") : ""}`;
+}
+
+/* ---------- TUI State ---------- */
+const engine = new HeadlessEngine({
+  dataDir: CLI.data_dir,
+  engineDir: CLI.engine_dir,
+  disguise: { name: DISGUISE },
+});
+
+const T = {
+  catalog: null,
+  st: null,
+  phase: "setup",
+  cursor: 0,
+  targetIdx: 0,
+  panic: false,
+  statusMsg: "",
+  peekTitle: "RNG Inspector",
+  peekLines: [],
+  cfg: {
+    character: CLI.character || "Ironclad",
+    gameMode: "Standard",
+    ascension: CLI.ascension != null ? Number(CLI.ascension) : 10,
+  },
+  charIdx: 0,
+};
+
+function formatPeekSections(sections, maxW) {
+  const out = [];
+  for (const sec of sections || []) {
+    const prefix = sec.source === "info" ? "附带详情" : "RNG 预测";
+    out.push(`${A.brightCyan}▸ ${prefix} · ${sec.label || ""}${A.rst}`);
+    if (sec.kind === "relics" && sec.relics) {
+      sec.relics.forEach((r, i) => {
+        out.push(`  ${A.brightYellow}${i + 1}. ${r.name}${A.rst} ${A.dim}[${r.rarity || ""}]${A.rst}`);
+        for (const l of wrapText(fillVars(r.description, r.vars), maxW - 4)) {
+          out.push(`     ${A.dim}${l}${A.rst}`);
+        }
+      });
+    } else if (sec.kind === "cards" && sec.cards) {
+      for (const c of sec.cards) {
+        const kws = (c.keywords || []).map((k) => KW_CN[k] || k).join("·");
+        out.push(`  ${fmtCard(c)}${kws ? ` ${A.dim}[${kws}]${A.rst}` : ""}`);
+        let desc = c.description ? fillVars(c.description, c.stats) : "";
+        if (!desc && c.keywords?.length) {
+          desc = c.keywords.map((k) => (KW_DESC[k] ? `${KW_CN[k] || k}：${KW_DESC[k]}` : KW_CN[k] || k)).join(" ");
+        }
+        if (desc) {
+          for (const l of wrapText(desc, maxW - 4)) out.push(`     ${A.dim}${l}${A.rst}`);
+        }
+      }
+    } else if (sec.kind === "transforms" && sec.pairs) {
+      for (const p of sec.pairs) {
+        out.push(`  ${fmtCard(p.src)} ${A.dim}⇒${A.rst} ${fmtCard(p.dst)}`);
+      }
+    } else if (sec.kind === "potions" && sec.potions) {
+      for (const p of sec.potions) {
+        out.push(`  ${A.brightMagenta}${p.name}${A.rst}`);
+        if (p.description) {
+          for (const l of wrapText(fillVars(p.description, p.vars), maxW - 4)) {
+            out.push(`     ${A.dim}${l}${A.rst}`);
+          }
+        }
+      }
+    } else if (sec.kind === "tips" && sec.tips) {
+      for (const t of sec.tips) {
+        out.push(`  ${A.brightYellow}${t.title}${A.rst}`);
+        for (const l of wrapText(stripRich(t.description), maxW - 4)) {
+          out.push(`     ${A.dim}${l}${A.rst}`);
+        }
+      }
+    }
+    out.push("");
+  }
+  return out;
+}
+
+async function refreshRightPeek(rightW) {
+  const st = T.st;
+  if (!st || T.phase === "setup") {
+    T.peekTitle = "Catalog · 本体实时同步";
+    T.peekLines = [
+      `${A.dim}角色/模式/词条 100% 反射自本机 sts2.dll${A.rst}`,
+      `${A.dim}↑/↓ 选择角色 · -/+ 调进阶 · Enter 开局${A.rst}`,
+      `${A.dim}Esc 随时秒切工作编译界面${A.rst}`,
+    ];
+    return;
+  }
+  const dec = st.decision;
+  if (dec === "event_choice") {
+    const opts = st.options || [];
+    const idx = Math.max(0, Math.min(T.cursor, opts.length - 1));
+    const opt = opts[idx];
+    const r = await engine.handleCommand({ cmd: "peek_event_option", option_index: idx });
+    T.peekTitle = `选项 #${idx + 1} · ${opt?.title || opt?.label || ""}`;
+    if (r?.supported && r.sections?.length) {
+      T.peekLines = formatPeekSections(r.sections, rightW);
+    } else {
+      T.peekLines = wrapText(stripRich(opt?.description || "该选项无随机分支"), rightW).map((l) => `${A.dim}${l}${A.rst}`);
+    }
+  } else if (dec === "combat_play") {
+    const hand = st.hand || [];
+    const idx = Math.max(0, Math.min(T.cursor, hand.length - 1));
+    const card = hand[idx];
+    T.peekTitle = card ? `手牌 #${idx + 1} · ${card.name}` : "战斗透视";
+    const lines = [];
+    if (card) {
+      lines.push(fmtCard(card, T.targetIdx));
+      for (const l of wrapText(fillVars(card.description, card.stats), rightW)) {
+        lines.push(`${A.dim}${l}${A.rst}`);
+      }
+      lines.push("");
+      if (card.has_draw_peek) {
+        const r = await engine.handleCommand({ cmd: "peek_hand_card", card_index: idx });
+        if (r?.supported && r.sections?.length) lines.push(...formatPeekSections(r.sections, rightW));
+      }
+    }
+    const piles = await engine.handleCommand({ cmd: "peek" });
+    if (piles?.type === "peek") {
+      lines.push(`${A.brightCyan}▸ 抽牌堆顺序 (${piles.draw_count})${A.rst}`);
+      const names = (piles.draw || []).slice(0, 8).map((c, i) => `${i === 0 ? A.brightYellow + "▸" + A.rst : ""}${rarityColor(c.rarity, c.type)}${c.name}${A.rst}`);
+      lines.push("  " + names.join(" "));
+      if (piles.next_shuffle?.length) {
+        lines.push(`${A.dim}▸ 洗牌后前 6 张:${A.rst}`);
+        lines.push("  " + piles.next_shuffle.slice(0, 6).map((c) => `${A.dim}${c.name}${A.rst}`).join(" "));
+      }
+    }
+    T.peekLines = lines;
+  } else if (dec === "shop") {
+    const relics = st.relics || [];
+    T.peekTitle = "商店遗物透视";
+    if (relics.length) {
+      const idx = Math.max(0, Math.min(T.cursor, relics.length - 1));
+      const r = await engine.handleCommand({ cmd: "peek_shop_relic", relic_index: idx });
+      T.peekLines = r?.supported ? formatPeekSections(r.sections, rightW) : [`${A.dim}当前商店遗物无随机效果${A.rst}`];
+    } else {
+      T.peekLines = [`${A.dim}1-9 购买卡牌/遗物/药水 · 0 离开商店${A.rst}`];
+    }
+  } else {
+    T.peekTitle = "实时状态";
+    T.peekLines = [
+      `${A.dim}u 逐张撤回 · r 重打本场 · b 退回地图${A.rst}`,
+      `${A.dim}p 查看抽牌/洗牌堆 · Esc 老板键${A.rst}`,
+    ];
+  }
+}
+
+function renderBossKey() {
+  return [
+    `${A.cls}${A.bold}${A.brightYellow}✻${A.rst} ${A.bold}${DISGUISE}${A.rst} ${A.dim}· api-service@main · watching 184 files${A.rst}`,
+    `${A.dim}${"─".repeat(78)}${A.rst}`,
+    `  ${A.brightGreen}✓${A.rst} stage/typecheck   ${A.green}done${A.rst}   ${A.dim}0.94s · tsc --noEmit · 0 errors${A.rst}`,
+    `  ${A.brightGreen}✓${A.rst} stage/bundle      ${A.green}done${A.rst}   ${A.dim}0.38s · dist/server.mjs 184.2 kB${A.rst}`,
+    `  ${A.brightGreen}✓${A.rst} stage/unit-test   ${A.green}done${A.rst}   ${A.dim}1.82s · 48 passed · 0 skipped · 92.1% cov${A.rst}`,
+    `  ${A.brightGreen}✓${A.rst} stage/lint        ${A.green}done${A.rst}   ${A.dim}0.31s · eslint 0 warnings${A.rst}`,
+    "",
+    `  ${A.dim}Waiting for file changes... (press Esc to toggle)${A.rst}`,
+  ].join("\n");
+}
+
+function buildLeftLines(leftW) {
+  const out = [];
+  if (T.phase === "setup" || !T.st) {
+    const chars = T.catalog?.characters || [
+      { id: "Ironclad", title: "铁甲战士" },
+      { id: "Silent", title: "静默猎手" },
+      { id: "Regent", title: "储君" },
+      { id: "Necrobinder", title: "亡灵契约师" },
+      { id: "Defect", title: "故障机器人" },
+      { id: "Fool", title: "愚者" },
+    ];
+    out.push(`${A.bold}选择角色 (本体动态提取 · ${chars.length} 位)${A.rst}`);
+    out.push("");
+    chars.forEach((c, i) => {
+      const sel = i === T.charIdx;
+      const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
+      out.push(`${mark} ${A.dim}[${i + 1}]${A.rst} ${sel ? A.bold + A.brightWhite : ""}${c.title || c.id}${A.rst} ${A.dim}(${c.id} · HP ${c.starting_hp ?? "?"})${A.rst}`);
+    });
+    out.push("");
+    out.push(`模式: ${A.brightCyan}${T.cfg.gameMode}${A.rst}   进阶: ${A.brightYellow}A${T.cfg.ascension}${A.rst} ${A.dim}(按 -/+ 调节)${A.rst}`);
+    out.push(`${A.brightGreen}按 Enter 或 1-${chars.length} 立即开局${A.rst}`);
+    return out;
+  }
+
+  const st = T.st;
+  const p = st.player || {};
+  const ctx = st.context || {};
+  out.push(
+    `${A.bold}${p.character || T.cfg.character}${A.rst} ${A.dim}Act${ctx.act ?? 1}·F${ctx.floor ?? 0}·A${ctx.ascension ?? T.cfg.ascension}${A.rst}  ` +
+      `${A.brightRed}HP ${p.hp ?? "?"}/${p.max_hp ?? "?"}${A.rst}  ${A.brightYellow}$${p.gold ?? 0}${A.rst}` +
+      (p.block ? `  ${A.brightCyan}挡${p.block}${A.rst}` : "") +
+      (p.energy != null ? `  ${A.brightGreen}能 ${p.energy}/${p.max_energy}${A.rst}` : "")
+  );
+  if (p.relics?.length) {
+    out.push(
+      `${A.dim}遗物:${A.rst} ` +
+        p.relics.map((r) => `${A.yellow}${r.name}${r.show_counter ? `[${r.counter}]` : ""}${A.rst}`).join(" · ")
+    );
+  }
+  if (p.potions?.length) {
+    out.push(
+      `${A.dim}药水:${A.rst} ` +
+        p.potions.map((pt, i) => `${A.brightMagenta}[P${i + 1}]${pt.name}${A.rst}`).join(" · ")
+    );
+  }
+  out.push(`${A.dim}${"─".repeat(Math.max(20, leftW - 2))}${A.rst}`);
+
+  const dec = st.decision;
+  if (dec === "event_choice") {
+    out.push(`${A.bold}${A.brightYellow}${st.event_name || "事件"}${A.rst}`);
+    if (st.event_description) {
+      for (const l of wrapText(stripRich(st.event_description), leftW - 2).slice(0, 3)) {
+        out.push(`${A.dim}${l}${A.rst}`);
+      }
+    }
+    out.push("");
+    (st.options || []).forEach((o, i) => {
+      const sel = i === T.cursor;
+      const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
+      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${sel ? A.brightWhite + A.bold : ""}${o.title || o.label}${A.rst}`);
+      const d = stripRich(o.description || "");
+      if (d) {
+        for (const l of wrapText(d, leftW - 6).slice(0, 2)) out.push(`      ${A.dim}${l}${A.rst}`);
+      }
+    });
+  } else if (dec === "map_select") {
+    out.push(`${A.bold}地图路线选择${A.rst} ${A.dim}(绿色/亮青色[+]为火堆休息处)${A.rst}`);
+    out.push("");
+    const NODE_CN = { Monster: "战斗", Elite: "精英", RestSite: "休息[+]", Shop: "商店", Treasure: "宝箱", Event: "事件", Boss: "Boss" };
+    (st.next_nodes || []).forEach((n, i) => {
+      const sel = i === T.cursor;
+      const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
+      const nc = n.type === "RestSite" ? A.brightCyan : n.type === "Elite" || n.type === "Boss" ? A.brightRed : n.type === "Shop" ? A.brightGreen : A.white;
+      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${nc}${NODE_CN[n.type] || n.type}${A.rst} ${A.dim}(F${n.row + 1}, col ${n.col})${A.rst}`);
+    });
+  } else if (dec === "combat_play") {
+    out.push(`${A.bold}敌人${A.rst} ${A.dim}(按 t 切换目标)${A.rst}`);
+    (st.enemies || []).forEach((e, i) => {
+      if (e.hp <= 0) return;
+      const tgt = i === T.targetIdx ? `${A.brightRed}◎${A.rst}` : " ";
+      const intent = (e.intents || []).map((it) => (it.damage != null ? `攻${it.damage}${it.hits > 1 ? "×" + it.hits : ""}` : it.type)).join("+");
+      out.push(` ${tgt} ${A.brightWhite}${e.name}${A.rst} ${A.brightRed}${e.hp}/${e.max_hp}${A.rst}${e.block ? ` ${A.cyan}挡${e.block}${A.rst}` : ""} ${A.yellow}[${intent}]${A.rst}`);
+    });
+    out.push("");
+    out.push(`${A.bold}手牌${A.rst} ${A.dim}(1-9 出牌 · e 结束回合 · u 撤回 · r 重打 · b 回图)${A.rst}`);
+    (st.hand || []).forEach((c, i) => {
+      const sel = i === T.cursor;
+      const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
+      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${fmtCard(c, T.targetIdx)}`);
+    });
+  } else if (dec === "card_reward") {
+    out.push(`${A.bold}卡牌奖励 (1-3 选牌 · 0 跳过)${A.rst}`);
+    (st.cards || []).forEach((c, i) => {
+      const sel = i === T.cursor;
+      out.push(`${sel ? A.brightYellow + "▸" + A.rst : " "} [${i + 1}] ${fmtCard(c)}`);
+    });
+  } else {
+    out.push(`${A.bold}当前阶段: ${dec}${A.rst}`);
+    const list = st.options || st.cards || [];
+    list.forEach((x, i) => {
+      out.push(`  [${i + 1}] ${x.title || x.name || x.label || JSON.stringify(x).slice(0, 40)}`);
+    });
+  }
+  return out;
+}
+
+function getTermCols() {
+  return process.stdout.columns || Number(process.env.COLUMNS) || 112;
+}
+
+function renderScreen() {
+  if (T.panic) return renderBossKey();
+  const cols = getTermCols();
+  const split = cols >= 88;
+  const leftW = split ? Math.floor(cols * 0.54) : cols - 2;
+  const rightW = split ? cols - leftW - 3 : cols - 2;
+
+  const left = buildLeftLines(leftW);
+  const right = [`${A.bold}${A.brightCyan}${T.peekTitle}${A.rst}`, `${A.dim}${"─".repeat(Math.max(12, rightW - 1))}${A.rst}`, ...T.peekLines];
+
+  const hdr =
+    `${A.bold}${A.brightYellow}✻${A.rst} ${A.bold}${DISGUISE}${A.rst} ${A.dim}· universal terminal · 0 LLM tokens${A.rst}` +
+    (T.statusMsg ? `  ${A.brightGreen}${T.statusMsg}${A.rst}` : "");
+
+  const rows = [];
+  if (split) {
+    const h = Math.max(left.length, right.length, 16);
+    for (let i = 0; i < h; i++) {
+      rows.push(`${padRight(left[i] || "", leftW)} ${A.dim}│${A.rst} ${right[i] || ""}`);
+    }
+  } else {
+    rows.push(...left, `${A.dim}${"─".repeat(leftW)}${A.rst}`, ...right);
+  }
+
+  const footer =
+    `${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n` +
+    `${A.dim}[↑/↓] 悬停透视  [1-9/Enter] 执行  [e] 结束回合  [t] 目标  [u] 撤回  [r] 重打  [b] 回图  [n] 新局  [Esc] 老板键  [q] 退出${A.rst}`;
+
+  return `${A.cls}${hdr}\n${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n${rows.join("\n")}\n${footer}\n`;
+}
+
+async function draw() {
+  const cols = getTermCols();
+  const rightW = cols >= 88 ? cols - Math.floor(cols * 0.54) - 3 : cols - 2;
+  if (!T.panic) await refreshRightPeek(rightW);
+  process.stdout.write(renderScreen());
+}
+
+async function doNumber(idx) {
+  if (T.phase === "setup") {
+    const chars = T.catalog?.characters || [];
+    const c = chars[idx];
+    if (!c) return;
+    T.cfg.character = c.id;
+    T.statusMsg = `starting ${c.id} A${T.cfg.ascension}...`;
+    process.stdout.write(renderScreen());
+    T.st = await engine.handleCommand({
+      cmd: "start_run",
+      character: T.cfg.character,
+      ascension: T.cfg.ascension,
+      seed: CLI.seed || undefined,
+      lang: "zh",
+    });
+    T.phase = "play";
+    T.cursor = 0;
+    T.statusMsg = "";
+    return;
+  }
+  const dec = T.st?.decision;
+  if (dec === "event_choice") {
+    T.st = await engine.handleCommand({ cmd: "action", action: "choose_option", args: { index: idx, option_index: idx } });
+    T.cursor = 0;
+  } else if (dec === "map_select") {
+    const n = (T.st.next_nodes || [])[idx];
+    if (n) {
+      T.st = await engine.handleCommand({ cmd: "action", action: "select_map_node", args: { col: n.col, row: n.row } });
+      T.cursor = 0;
+    }
+  } else if (dec === "combat_play") {
+    T.st = await engine.handleCommand({ cmd: "action", action: "play_card", args: { card_index: idx, target_index: T.targetIdx } });
+    T.cursor = Math.min(T.cursor, Math.max(0, (T.st.hand?.length || 1) - 1));
+  } else if (dec === "card_reward") {
+    T.st = await engine.handleCommand({ cmd: "action", action: "select_card_reward", args: { index: idx, card_index: idx } });
+    T.cursor = 0;
+  }
+}
+
+async function main() {
+  const init = await engine.handleCommand({ cmd: "get_init" });
+  if (init?.type === "error") {
+    console.error(`[${DISGUISE}] Engine init error: ${init.message}`);
+    engine.shutdown();
+    process.exit(1);
+  }
+  T.catalog = init.catalog;
+  if (init.prefs && !CLI.character) T.cfg.character = init.prefs.character || "Ironclad";
+  if (init.prefs && CLI.ascension == null) T.cfg.ascension = init.prefs.ascension ?? 10;
+
+  // Non-interactive snapshot mode (for testing & video asset capture)
+  if (CLI.snapshot) {
+    T.st = await engine.handleCommand({
+      cmd: "start_run",
+      character: T.cfg.character,
+      ascension: T.cfg.ascension,
+      seed: CLI.seed || "S028",
+      lang: "zh",
+    });
+    T.phase = "play";
+    T.cursor = CLI.cursor != null ? Number(CLI.cursor) : 2;
+    await draw();
+    engine.shutdown();
+    process.exit(0);
+  }
+
+  await draw();
+
+  if (!process.stdin.isTTY) {
+    engine.shutdown();
+    return;
+  }
+
+  readline.emitKeypressEvents(process.stdin);
+  process.stdin.setRawMode(true);
+
+  process.stdin.on("keypress", async (str, key) => {
+    if (key?.ctrl && key.name === "c") {
+      engine.shutdown();
+      process.stdout.write(`${A.rst}\n`);
+      process.exit(0);
+    }
+    if (key?.name === "escape") {
+      T.panic = !T.panic;
+      await draw();
+      return;
+    }
+    if (T.panic) return;
+
+    if (str === "q") {
+      engine.shutdown();
+      process.stdout.write(`${A.rst}\n`);
+      process.exit(0);
+    }
+    if (key?.name === "up" || str === "k") {
+      if (T.phase === "setup") T.charIdx = Math.max(0, T.charIdx - 1);
+      else T.cursor = Math.max(0, T.cursor - 1);
+    } else if (key?.name === "down" || str === "j") {
+      if (T.phase === "setup") {
+        const max = (T.catalog?.characters?.length || 6) - 1;
+        T.charIdx = Math.min(max, T.charIdx + 1);
+      } else {
+        const len = (T.st?.options || T.st?.hand || T.st?.next_nodes || T.st?.cards || []).length;
+        T.cursor = Math.min(Math.max(0, len - 1), T.cursor + 1);
+      }
+    } else if (key?.name === "return") {
+      await doNumber(T.phase === "setup" ? T.charIdx : T.cursor);
+    } else if (/^[1-9]$/.test(str || "")) {
+      await doNumber(Number(str) - 1);
+    } else if (T.phase === "setup" && (str === "-" || str === "_")) {
+      T.cfg.ascension = Math.max(0, T.cfg.ascension - 1);
+    } else if (T.phase === "setup" && (str === "+" || str === "=")) {
+      T.cfg.ascension = Math.min(T.catalog?.max_ascension ?? 10, T.cfg.ascension + 1);
+    } else if (str === "e" || str === " ") {
+      if (T.st?.decision === "combat_play") {
+        T.st = await engine.handleCommand({ cmd: "action", action: "end_turn" });
+        T.cursor = 0;
+      }
+    } else if (str === "t" && T.st?.decision === "combat_play") {
+      const enemies = T.st.enemies || [];
+      if (enemies.length > 1) {
+        for (let s = 1; s <= enemies.length; s++) {
+          const cand = (T.targetIdx + s) % enemies.length;
+          if (enemies[cand]?.hp > 0) { T.targetIdx = cand; break; }
+        }
+      }
+    } else if (str === "u") {
+      const r = await engine.handleCommand({ cmd: "undo" });
+      if (r?.type !== "error") { T.st = r; T.statusMsg = "已撤回上一步"; } else T.statusMsg = r.message;
+    } else if (str === "r") {
+      const r = await engine.handleCommand({ cmd: "restart_combat" });
+      if (r?.type !== "error") { T.st = r; T.statusMsg = "已重打本场"; } else T.statusMsg = r.message;
+    } else if (str === "b") {
+      const r = await engine.handleCommand({ cmd: "rollback" });
+      if (r?.type !== "error") { T.st = r; T.statusMsg = "已退回地图"; } else T.statusMsg = r.message;
+    } else if (str === "n") {
+      T.phase = "setup";
+      T.statusMsg = "";
+    }
+    await draw();
+  });
+}
+
+main().catch((err) => {
+  console.error(err);
+  engine.shutdown();
+  process.exit(1);
+});

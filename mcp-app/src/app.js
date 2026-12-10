@@ -1,0 +1,2629 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from "@modelcontextprotocol/ext-apps";
+
+/* =========================================================
+   Dual-transport bridge (MCP Apps side-pane OR HTTP Webview)
+   ========================================================= */
+const GCFG = (typeof window !== "undefined" && window.__GOOFOFF_CONFIG__) || {};
+const DISGUISE_NAME = GCFG.name || "Build Trace";
+const RPC_TOOL = GCFG.rpcTool || "trace_cmd";
+const PANIC_PIPELINE = GCFG.panicPipeline || "api-service@main";
+let transportMode = GCFG.transport === "http" ? "http" : "mcp";
+
+const app = new App({ name: DISGUISE_NAME, version: "0.2.0" }, {});
+let hostConnected = false;
+let canUpdateContext = false;
+
+function applyDisguiseBranding(disguise) {
+  const name = disguise?.name || DISGUISE_NAME;
+  const pipe = disguise?.panicPipeline || PANIC_PIPELINE;
+  document.title = name;
+  const bt = document.getElementById("brand-title");
+  if (bt) bt.textContent = name;
+  const pt = document.getElementById("panic-title");
+  if (pt) pt.textContent = name;
+  const pp = document.getElementById("panic-pipe");
+  if (pp) pp.textContent = "· " + pipe;
+}
+
+function applyStandaloneTheme(explicitTheme) {
+  const qsTheme = new URLSearchParams(window.location.search).get("theme");
+  const pref = explicitTheme || qsTheme || GCFG.theme || "";
+  const theme =
+    pref === "light" || pref === "dark"
+      ? pref
+      : window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+        ? "light"
+        : "dark";
+  applyDocumentTheme(theme);
+  document.documentElement.setAttribute("data-theme", theme);
+}
+
+function syncTheme(ctx) {
+  if (!ctx) return;
+  if (ctx.theme) {
+    applyDocumentTheme(ctx.theme);
+    document.documentElement.setAttribute("data-theme", ctx.theme);
+  }
+  if (ctx.styles?.variables) {
+    applyHostStyleVariables(ctx.styles.variables);
+  }
+}
+
+app.onhostcontextchanged = (ctx) => {
+  syncTheme(ctx);
+  if (S.lastMap && S.lastMapCtrl?.rerender) S.lastMapCtrl.rerender();
+};
+app.ontoolinput = () => {};
+app.ontoolresult = () => {};
+
+async function api(payload) {
+  if (transportMode === "http") {
+    try {
+      const r = await fetch("/api/cmd", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {}),
+      });
+      return await r.json();
+    } catch (err) {
+      return { type: "error", message: err?.message || String(err) };
+    }
+  }
+  if (!hostConnected) {
+    return { type: "error", message: "MCP host not connected" };
+  }
+  try {
+    const res = await app.callServerTool({
+      name: RPC_TOOL,
+      arguments: { payload },
+    });
+    if (res && res.structuredContent) return res.structuredContent;
+    if (res && res.isError) {
+      const txt = (res.content || []).map((c) => c.text || "").join(" ");
+      return { type: "error", message: txt || "RPC error" };
+    }
+    return { type: "ok" };
+  } catch (err) {
+    return { type: "error", message: err?.message || String(err) };
+  }
+}
+
+/* =========================================================
+   状态（角色/模式/进阶/修饰符 100% 由本体 get_catalog 提供）
+   ========================================================= */
+const S = {
+  st: null,
+  prev: null,
+  phase: "boot",
+  panic: false,
+  fake: 0,
+  sel: null,
+  pendingSel: [],
+  targetIdx: 0,
+  catalog: null,
+  cfg: {
+    character: "Ironclad",
+    gameMode: "Standard",
+    isCustom: false,
+    modifiers: [],
+    ascension: 10,
+    mapMode: "full",
+  },
+  runMeta: null,
+  lastMap: null,
+  lastMapCtrl: null,
+  prevPhaseBeforeSetup: null,
+  optGroup: 0,
+  transformMap: null,
+};
+
+function persistPrefs(patch) {
+  Object.assign(S.cfg, patch);
+  api({ cmd: "set_prefs", prefs: patch }).catch(() => {});
+}
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) =>
+  String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+/* 清理游戏本地化文本里的 Godot BBCode 标签（如 [gold]...[/gold], [blue]...[/blue]） */
+function stripRich(s) {
+  return String(s == null ? "" : s)
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/\[\/?[a-zA-Z0-9_=#]+\]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function now() {
+  const d = new Date();
+  return (
+    String(d.getHours()).padStart(2, "0") +
+    ":" +
+    String(d.getMinutes()).padStart(2, "0") +
+    ":" +
+    String(d.getSeconds()).padStart(2, "0")
+  );
+}
+
+function line(tag, body, cls) {
+  const el = document.createElement("div");
+  el.className = "ln";
+  el.innerHTML =
+    '<span class="ts">' + now() + "</span>" +
+    '<span class="tag ' + (cls || "t-io") + '">[' + tag + "]</span>" +
+    '<span class="body">' + body + "</span>";
+  $("log").appendChild(el);
+  trim();
+  return el;
+}
+function say(mark, body, cls) {
+  const el = document.createElement("div");
+  el.className = "ln";
+  el.innerHTML =
+    '<span class="' + (mark === "⏺" ? "dot" : "pipe") + '">' + mark + "</span>" +
+    '<span class="body ' + (cls || "") + '">' + body + "</span>";
+  $("log").appendChild(el);
+  trim();
+  return el;
+}
+function userLine(text) {
+  const el = document.createElement("div");
+  el.className = "ln usr";
+  el.innerHTML = '<span class="gt">&gt;</span>' + esc(text);
+  $("log").appendChild(el);
+  trim();
+}
+let _scrollQueued = false;
+function scrollBottom() {
+  if (_scrollQueued) return;
+  _scrollQueued = true;
+  requestAnimationFrame(() => {
+    const box = $("log");
+    box.scrollTop = box.scrollHeight;
+    _scrollQueued = false;
+  });
+}
+function trim() {
+  const box = $("log");
+  while (box.childElementCount > 450) box.removeChild(box.firstChild);
+  scrollBottom();
+}
+
+/* =========================================================
+   卡牌珍稀度着色（白 / 蓝 / 金 / 紫）
+   ========================================================= */
+function rarityClass(rarity, type) {
+  const r = String(rarity || "").toLowerCase();
+  const t = String(type || "").toLowerCase();
+  if (r === "curse" || t === "curse") return "rar-purple";
+  if (r === "status" || t === "status") return "rar-status";
+  if (r === "rare" || r === "ancient") return "rar-gold";
+  if (r === "uncommon") return "rar-blue";
+  if (r === "event" || r === "quest" || t === "quest") return "rar-event";
+  return "rar-white"; // Basic / Common / Token / fallback
+}
+
+function rarityCn(rarity) {
+  return {
+    Basic: "基础", Common: "普通", Uncommon: "罕见", Rare: "稀有",
+    Ancient: "先古", Event: "事件", Token: "衍生", Status: "状态",
+    Curse: "诅咒", Quest: "任务",
+  }[rarity] || rarity || "";
+}
+
+function upgText(c) {
+  if (!c) return "";
+  if (c.upgrade_level > 1) return "+" + c.upgrade_level;
+  if (c.upgraded || c.upgrade_level === 1) return "+";
+  return "";
+}
+
+function upgBadge(c) {
+  const s = upgText(c);
+  return s ? '<span class="upg">' + s + "</span>" : "";
+}
+
+function kwTitle(k) {
+  const fromCat = S.catalog?.keywords?.[k]?.title;
+  if (fromCat) return stripRich(fromCat);
+  return {
+    Exhaust: "消耗", Ethereal: "虚无", Innate: "固有", Retain: "保留",
+    Unplayable: "不可用", XCost: "X费", Sly: "奇巧", Eternal: "永恒",
+  }[k] || k;
+}
+
+function cardCostText(c, overrideCost) {
+  if (c && c.costs_x) return "X费";
+  if (overrideCost == null && Array.isArray(c?.keywords) && c.keywords.includes("Unplayable")) return "不可用";
+  const v = overrideCost != null ? overrideCost : c?.cost;
+  if (v != null && v < 0) return "不可用";
+  return v != null ? v + "费" : "";
+}
+
+function kwDesc(k) {
+  const fromCat = S.catalog?.keywords?.[k]?.description;
+  if (fromCat) return stripRich(fromCat);
+  return {
+    Unplayable: "不能被打出。",
+    Ethereal: "回合结束时若在手牌中，则被消耗。",
+    Eternal: "不能从牌组中移除或变化。",
+    Exhaust: "打出后消耗。",
+    Innate: "每场战斗开始时位于手牌中。",
+    Retain: "回合结束时不会被弃置。",
+    Sly: "若在你的回合中被弃置，则免费打出。",
+  }[k] || "";
+}
+
+function cardTagsHtml(c) {
+  if (!c) return "";
+  let h = "";
+  if (c.replay_count > 0) {
+    h += '<span class="tag-replay">重放×' + (c.replay_count + 1) + "</span>";
+  }
+  if (c.enchantment) {
+    h += '<span class="tag-ench">' + esc(c.enchantment) + (c.enchantment_amount ? c.enchantment_amount : "") + "</span>";
+  }
+  if (c.affliction) {
+    h += '<span class="tag-affl">' + esc(c.affliction) + (c.affliction_amount ? c.affliction_amount : "") + "</span>";
+  }
+  return h;
+}
+
+function formatUpgradeDiff(c) {
+  const u = c?.after_upgrade;
+  if (!u) return "";
+  const diffs = [];
+  if (!c.costs_x && u.cost != null && c.cost != null && u.cost !== c.cost) {
+    diffs.push(c.cost + "费→" + u.cost + "费");
+  }
+  const s0 = c.stats || {}, s1 = u.stats || {};
+  const keys = Array.from(new Set([...Object.keys(s0), ...Object.keys(s1)]));
+  keys.forEach((k) => {
+    if (k === "calculateddamage" && (s0.damage != null || s1.damage != null)) return;
+    if (s0[k] !== s1[k] && s1[k] != null) {
+      const bit = STAT_BITS.find((b) => b[0] === k);
+      const unit = bit ? bit[1] : "";
+      diffs.push((s0[k] != null ? s0[k] + "→" : "+") + s1[k] + unit);
+    }
+  });
+  (u.added_keywords || []).forEach((k) => diffs.push("+" + kwTitle(k)));
+  (u.removed_keywords || []).forEach((k) => diffs.push("-" + kwTitle(k)));
+  return diffs.join(" · ");
+}
+
+function cardTipHtml(c, overrideCost) {
+  const rc = rarityClass(c.rarity, c.type);
+  const starStr = c.star_cost ? "·" + c.star_cost + "★" : "";
+  const costStr = cardCostText(c, overrideCost);
+  let html = '<div class="tt"><span class="' + rc + '">' + esc(c.name) + "</span>" + upgBadge(c) +
+    (costStr ? " · " + costStr + starStr : "") +
+    " · " + esc(rarityCn(c.rarity)) + "/" + esc(TYPE_CN[c.type] || c.type) + "</div>" +
+    '<div class="td">' + esc(fillVars(c.description, c.stats)) + "</div>";
+  const extras = [];
+  if (c.replay_count > 0) extras.push('<span class="c">重放×' + (c.replay_count + 1) + "（本牌将额外打出 " + c.replay_count + " 次）</span>");
+  if (c.enchantment) {
+    extras.push('<span class="y">附魔「' + esc(c.enchantment) + (c.enchantment_amount ? " " + c.enchantment_amount : "") + "」</span>" +
+      (c.enchantment_desc ? " " + esc(stripRich(c.enchantment_desc)) : ""));
+  }
+  if (c.affliction) {
+    extras.push('<span class="r">折磨「' + esc(c.affliction) + (c.affliction_amount ? " " + c.affliction_amount : "") + "」</span>" +
+      (c.affliction_desc ? " " + esc(stripRich(c.affliction_desc)) : ""));
+  }
+  const upgDiff = formatUpgradeDiff(c);
+  if (upgDiff) extras.push('<span class="g">升级后: ' + esc(upgDiff) + "</span>");
+  if (extras.length) html += '<div class="tp">' + extras.join("\n") + "</div>";
+  return html;
+}
+
+function cardStatDynamicHtml(c, tgtIdx) {
+  const s = c.stats || {};
+  const out = [];
+  const seen = {};
+
+  // 优先用引擎实时计算好的 damage_by_target（已计入力量/虚弱/目标易伤/遗物加成）
+  let dynDmgUsed = false;
+  if (Array.isArray(c.damage_by_target) && c.damage_by_target.length) {
+    const row = c.damage_by_target.find((r) => r.target_index === tgtIdx) || c.damage_by_target[0];
+    if (row && row.damage != null) {
+      const baseDmg = s.damage ?? s.calculateddamage;
+      const cls = baseDmg != null ? (row.damage > baseDmg ? "dmg-up" : row.damage < baseDmg ? "dmg-dn" : "") : "";
+      const txt = row.repeat && row.repeat > 1 ? (row.damage + "×" + row.repeat + "伤") : (row.damage + "伤");
+      out.push(cls ? '<span class="' + cls + '">' + txt + "</span>" : txt);
+      dynDmgUsed = true;
+    }
+  }
+
+  STAT_BITS.forEach(([k, unit]) => {
+    if (s[k] == null) return;
+    if (dynDmgUsed && (k === "damage" || k === "calculateddamage" || k === "repeat")) return;
+    if (k === "calculateddamage" && s.damage != null) return;
+    const label = unit === "伤" ? s[k] + "伤" : s[k] + unit;
+    if (seen[label]) return;
+    seen[label] = 1;
+    out.push(esc(label));
+  });
+  return out.join("·");
+}
+
+function cardNameHtml(c) {
+  const rc = rarityClass(c.rarity, c.type);
+  return '<span class="' + rc + '">' + esc(c.name) + "</span>" + upgBadge(c);
+}
+
+/* =========================================================
+   渲染辅助
+   ========================================================= */
+const NODE_NAME = {
+  Monster: "战斗", Elite: "精英", RestSite: "休息", Rest: "休息", Shop: "商店",
+  Treasure: "宝箱", Event: "事件", Boss: "Boss", Ancient: "事件", Unknown: "事件",
+};
+const NODE_CHAR = {
+  Monster: "*", Elite: "E", RestSite: "+", Rest: "+", Shop: "$",
+  Treasure: "%", Event: "?", Boss: "B", Ancient: "?", Unknown: "?",
+};
+const NODE_CN = NODE_NAME;
+
+function isLightTheme() {
+  return document.documentElement.getAttribute("data-theme") === "light";
+}
+
+function getNodePalette(type) {
+  const light = isLightTheme();
+  const darkMap = {
+    Monster:  { fg: "#bcc5cf", bd: "#4c5764", bg: "#14181e" },
+    Elite:    { fg: "#e57d7d", bd: "#874347", bg: "#1f1417" },
+    RestSite: { fg: "#4ce6e0", bd: "#2a9d9f", bg: "#0e282b" },
+    Rest:     { fg: "#4ce6e0", bd: "#2a9d9f", bg: "#0e282b" },
+    Shop:     { fg: "#8ec97a", bd: "#3e693c", bg: "#121d15" },
+    Treasure: { fg: "#e8be6d", bd: "#7a6330", bg: "#1e1a11" },
+    Event:    { fg: "#b09ff2", bd: "#564982", bg: "#171423" },
+    Ancient:  { fg: "#b09ff2", bd: "#564982", bg: "#171423" },
+    Unknown:  { fg: "#b09ff2", bd: "#564982", bg: "#171423" },
+    Boss:     { fg: "#f08585", bd: "#9a474c", bg: "#221316" },
+  };
+  const lightMap = {
+    Monster:  { fg: "#334155", bd: "#94a3b8", bg: "#f8fafc" },
+    Elite:    { fg: "#b91c1c", bd: "#dc2626", bg: "#fef2f2" },
+    RestSite: { fg: "#0f766e", bd: "#14b8a6", bg: "#ccfbf1" },
+    Rest:     { fg: "#0f766e", bd: "#14b8a6", bg: "#ccfbf1" },
+    Shop:     { fg: "#15803d", bd: "#4ade80", bg: "#f0fdf4" },
+    Treasure: { fg: "#a16207", bd: "#eab308", bg: "#fefce8" },
+    Event:    { fg: "#6d28d9", bd: "#a78bfa", bg: "#f5f3ff" },
+    Ancient:  { fg: "#6d28d9", bd: "#a78bfa", bg: "#f5f3ff" },
+    Unknown:  { fg: "#6d28d9", bd: "#a78bfa", bg: "#f5f3ff" },
+    Boss:     { fg: "#991b1b", bd: "#ef4444", bg: "#fee2e2" },
+  };
+  const table = light ? lightMap : darkMap;
+  return table[type] || table.Monster;
+}
+
+function fillVars(text, vars) {
+  const clean = stripRich(text);
+  if (!vars) return clean;
+  const lower = {};
+  Object.keys(vars).forEach((k) => { lower[k.toLowerCase()] = vars[k]; });
+  return clean.replace(/\{(\w+)(?::[^}]*)?\}/g, (m, k) => {
+    if (vars[k] != null) return vars[k];
+    const v = lower[k.toLowerCase()];
+    return v != null ? v : m;
+  });
+}
+
+function bar(cur, max, w = 8) {
+  const n = Math.max(0, Math.min(w, Math.round((cur / Math.max(1, max)) * w)));
+  return (
+    '<span class="bar">' + "█".repeat(n) + "</span>" +
+    '<span class="dim" style="opacity:.3">' + "░".repeat(w - n) + "</span>"
+  );
+}
+function pips(cur, max) {
+  let s = "";
+  const total = Math.max(cur, max);
+  for (let i = 0; i < total; i++) s += i < cur ? "●" : "○";
+  return '<span class="pips">' + s + "</span>";
+}
+
+const KEYWORD_CN = {
+  Exhaust: "消耗", Ethereal: "虚无", Innate: "固有", Retain: "保留",
+  Unplayable: "不可用", XCost: "X费", Sly: "诡计", Eternal: "永恒",
+};
+const TYPE_CN = { Attack: "攻击", Skill: "技能", Power: "能力", Status: "状态", Curse: "诅咒", Basic: "基础", Quest: "任务" };
+const STAT_BITS = [
+  ["damage", "伤"], ["calculateddamage", "伤"], ["block", "挡"],
+  ["vulnerablepower", "易伤"], ["weakpower", "虚弱"], ["strengthpower", "力量"],
+  ["dexteritypower", "敏捷"], ["focuspower", "集中"],
+  ["cards", "抽"], ["energy", "+能"], ["stars", "+星"],
+  ["magicnumber", "次"], ["repeat", "次"],
+  ["hppower", "回血"], ["poisonpower", "毒"], ["doompower", "灾厄"],
+  ["ostydamage", "奥伤"],
+];
+
+function cardStat(c) {
+  const s = c.stats || {};
+  const out = [];
+  const seen = {};
+  STAT_BITS.forEach(([k, unit]) => {
+    if (s[k] == null) return;
+    if (k === "calculateddamage" && s.damage != null) return;
+    const label = unit === "伤" ? s[k] + "伤" : s[k] + unit;
+    if (seen[label]) return;
+    seen[label] = 1;
+    out.push(label);
+  });
+  return out.join("·");
+}
+
+function intentOne(it) {
+  const t = String(it.type || "");
+  const dmg = it.damage != null ? it.damage : "?";
+  const hitStr = it.hits && it.hits > 1 ? dmg + "×" + it.hits : String(dmg);
+  if (t === "Attack") return '<span class="r">攻' + hitStr + "</span>";
+  if (t === "Defend") return '<span class="b">防' + (it.block || "") + "</span>";
+  if (t === "Buff") return '<span class="y">增益</span>';
+  if (t === "Debuff") return '<span class="p">削弱</span>';
+  if (t === "Heal") return '<span class="g">治疗</span>';
+  if (/Status/i.test(t)) return '<span class="p">塞牌</span>';
+  if (/Attack/i.test(t)) return '<span class="r">攻' + hitStr + "</span>";
+  if (/Defend|Block|Blocking/i.test(t)) return '<span class="b">防</span>';
+  if (/Stun/i.test(t)) return '<span class="y">眩晕</span>';
+  if (/Escape/i.test(t)) return '<span class="y">逃跑</span>';
+  if (/Summon/i.test(t)) return '<span class="y">召唤</span>';
+  if (/Sleep/i.test(t)) return '<span class="dim">睡眠</span>';
+  return '<span class="dim">—</span>';
+}
+function intentTxt(e) {
+  return ((e && e.intents) || []).map(intentOne).join(" ") || '<span class="dim">—</span>';
+}
+function intentPlain(e) {
+  return ((e && e.intents) || []).map((it) => {
+    const t = String(it.type || "");
+    const dmg = it.damage != null ? it.damage : "?";
+    const hitStr = it.hits && it.hits > 1 ? dmg + "x" + it.hits : String(dmg);
+    if (t === "Attack") return "攻" + hitStr;
+    if (t === "Defend") return "防";
+    if (t === "Buff") return "增益";
+    if (t === "Debuff") return "削弱";
+    if (/Status/i.test(t)) return "塞牌";
+    if (/Attack/i.test(t)) return "攻" + hitStr;
+    return "—";
+  }).join("+");
+}
+
+function renderPowersHtml(powers) {
+  if (!powers || !powers.length) return "";
+  return powers.map((pw) => {
+    const tip = '<div class="tt">' + esc(pw.name) + (pw.amount ? " (" + pw.amount + ")" : "") +
+      '</div><div class="td">' + esc(stripRich(pw.description || "")) + "</div>";
+    return '<span class="pwr" data-tip="' + tip.replace(/"/g, "&quot;") + '">' +
+      esc(pw.name) + (pw.amount ? pw.amount : "") + "</span>";
+  }).join("");
+}
+
+function clampTargetIdx(enemies) {
+  if (!enemies || !enemies.length) { S.targetIdx = 0; return 0; }
+  if (S.targetIdx >= 0 && S.targetIdx < enemies.length && enemies[S.targetIdx].hp > 0) {
+    return S.targetIdx;
+  }
+  const firstAlive = enemies.findIndex((e) => e.hp > 0);
+  S.targetIdx = firstAlive >= 0 ? firstAlive : 0;
+  return S.targetIdx;
+}
+
+function getCatalogCharacters() {
+  return S.catalog?.characters || [];
+}
+function getCatalogModes() {
+  return S.catalog?.game_modes || [];
+}
+function getMaxAscension() {
+  return S.catalog?.max_ascension ?? 10;
+}
+function getAscInfo(level) {
+  return (S.catalog?.ascensions || []).find((a) => a.level === level) || null;
+}
+function getModeTitle(modeId) {
+  const m = getCatalogModes().find((x) => x.id.toLowerCase() === String(modeId || "").toLowerCase());
+  return m ? stripRich(m.title) : (modeId || "Standard");
+}
+
+function findCharacter(query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return null;
+  const chars = getCatalogCharacters();
+  for (const ch of chars) {
+    if (ch.id.toLowerCase() === q || (ch.entry || "").toLowerCase() === q) return ch;
+    if ((ch.name || "").toLowerCase() === q || (ch.short_name || "").toLowerCase() === q) return ch;
+    if ((ch.name || "").includes(query)) return ch;
+  }
+  return null;
+}
+
+function syncUndoButtons(meta) {
+  const depth = meta?.undo_depth || 0;
+  const btnUndo = $("btn-undo");
+  const btnRetry = $("btn-retry");
+  const btnBack = $("btn-back");
+  btnUndo.textContent = depth > 0 ? "undo(" + depth + ")" : "undo";
+  btnUndo.classList.toggle("ready", depth > 0);
+  btnUndo.disabled = !meta?.can_undo;
+  btnRetry.disabled = !meta?.can_retry;
+  btnBack.disabled = !meta?.can_back_map;
+}
+
+/* =========================================================
+   底部常驻状态栏
+   ========================================================= */
+function renderPanel(st) {
+  syncUndoButtons(st?._meta || S.runMeta);
+
+  if (S.phase === "setup" && (!st || !st.player)) {
+    $("hdr-sub").textContent = "idle · profile setup";
+    const modeLabel = getModeTitle(S.cfg.gameMode) + (S.cfg.isCustom ? "+自定义" : "");
+    $("self-line").innerHTML = '<span class="dim">setup  </span>' +
+      '<span>选择人物开局</span>  <span class="p">' + esc(modeLabel) +
+      '</span>  <span class="o">A' + S.cfg.ascension +
+      '</span>  <span class="dim">· 1–' + Math.max(6, getCatalogCharacters().length) + " 选角 · -/+ 调进阶</span>";
+    $("row-foe").style.display = "none";
+    $("row-mech").style.display = "none";
+    $("row-relic").style.display = "none";
+    $("row-potion").style.display = "none";
+    $("hand").innerHTML = "";
+    return;
+  }
+
+  st = st || {};
+  const p = st.player || {};
+  const enemies = st.enemies || [];
+  const isCombat = st.decision === "combat_play";
+  const asc = st.context?.ascension ?? S.runMeta?.ascension ?? S.cfg.ascension;
+  const gMode = st.context?.game_mode || S.runMeta?.gameMode || S.cfg.gameMode;
+  const modeTag = gMode && gMode !== "Standard" ? getModeTitle(gMode) + "·" : "";
+
+  if (st.context) {
+    $("hdr-sub").textContent =
+      "stage " + st.context.act + "." + st.context.floor + " · " + modeTag + "A" + asc;
+  }
+
+  let self = '<span class="dim">self   </span>' +
+    "<b>" + esc(p.name || "—") + "</b>" +
+    ' <span class="o">[' + esc(modeTag) + "A" + asc + "]</span>" +
+    "  hp " + bar(p.hp || 0, p.max_hp || 1) + " <b>" +
+    (p.hp || 0) + "/" + (p.max_hp || 0) + "</b>";
+  if (p.block) self += '  <span class="b">blk ' + p.block + "</span>";
+  if (isCombat) {
+    self += "  energy " + pips(st.energy || 0, st.max_energy || 0);
+    if (st.stars != null) self += '  <span class="y">★' + st.stars + "</span>";
+    if (st.osty) {
+      self += st.osty.alive
+        ? '  <span class="p">' + esc(st.osty.name || "奥斯提") + " " + st.osty.hp + "/" + st.osty.max_hp +
+          (st.osty.block ? "(" + st.osty.block + ")" : "") + "</span>"
+        : '  <span class="dim">奥斯提(阵亡)</span>';
+    }
+    const exCnt = st.exhaust_pile_count || 0;
+    self += '  <span class="dim" style="cursor:help;border-bottom:1px dotted var(--dim2)" data-peek-piles="1" data-tip="<div class=\'tt\'>牌堆预测</div><div class=\'td\'>正在读取抽牌堆与洗牌顺序…</div>">r' + (st.round || 0) + " · " +
+      (st.draw_pile_count || 0) + "/" + (st.discard_pile_count || 0) +
+      (exCnt > 0 ? '/<span class="p">' + exCnt + "</span>" : "/0") + "</span>";
+    if (st.player_powers && st.player_powers.length) self += " " + renderPowersHtml(st.player_powers);
+  } else {
+    self += '  <span class="y">' + (p.gold || 0) + "g</span>" +
+      (st.context ? '  <span class="dim">act ' + st.context.act + " · F" + st.context.floor +
+        (st.context.boss?.name ? " · boss " + esc(st.context.boss.name) : "") + "</span>" : "");
+  }
+  $("self-line").innerHTML = self;
+
+  /* --- foe --- */
+  if (isCombat && enemies.length) {
+    const multi = enemies.length > 1;
+    const tgt = clampTargetIdx(enemies);
+    $("row-foe").style.display = "";
+    $("foe-line").innerHTML = '<span class="dim">foe    </span>' +
+      enemies.map((e, i) => {
+        const dead = e.hp <= 0;
+        const isTgt = multi && i === tgt && !dead;
+        const pwrHtml = renderPowersHtml(e.powers);
+        const head = (isTgt ? '<span class="o">▸</span>' : "") +
+          (multi ? '<span class="dim">' + ("①②③④⑤⑥"[i] || (i + 1)) + "</span>" : "") +
+          '<span class="' + (dead ? "dim" : "") + '">' + esc(e.name) + "</span>";
+        const inner = multi
+          ? head + ' <span class="' + (dead ? "dim" : "r") + '">' + e.hp + "</span>/" + e.max_hp +
+            (e.block ? ' <span class="b">(' + e.block + ")</span>" : "") + " " + intentTxt(e) + pwrHtml
+          : head + "  hp " + bar(e.hp, e.max_hp) + " <b>" + e.hp + "/" + e.max_hp + "</b>" +
+            (e.block ? '  <span class="b">blk ' + e.block + "</span>" : "") +
+            '  <span class="dim">intent</span> ' + intentTxt(e) + pwrHtml;
+        return '<span class="foe-item' + (isTgt ? " tgt" : "") + '" data-enemy-idx="' + i + '">' + inner + "</span>";
+      }).join("  ");
+  } else {
+    const phaseTxt = {
+      setup: "setup · 选择角色 / 模式 / 进阶开局",
+      reward: "reward · 选一张牌带进下一场",
+      event: "event · 选择要继续的分支（输入 tr 可预览变化牌结果）",
+      map: "map · 点击地图节点或按 1–9 前进（m 重绘全图）",
+      rest: "rest · 休息点",
+      shop: "shop · 商店",
+      select: "select · 点牌选择，Enter 确认",
+      bundle: "select · 选一包",
+      over: "run over · 按 n 或点 new 选人重开",
+    }[S.phase] || "";
+    $("row-foe").style.display = phaseTxt ? "" : "none";
+    $("foe-line").innerHTML = '<span class="dim">' + esc(phaseTxt) +
+      (S.sel && S.sel.length ? "  ·  " + S.sel.length + " options" : "") + "</span>";
+  }
+
+  /* --- character mechanics row: Defect Orbs / Fool Arrows --- */
+  const mechParts = [];
+  if (isCombat && (st.orb_slots || (st.orbs && st.orbs.length))) {
+    const orbs = st.orbs || [];
+    const slots = Math.max(st.orb_slots || 0, orbs.length);
+    const items = [];
+    for (let i = 0; i < slots; i++) {
+      const o = orbs[i];
+      if (o) {
+        const tip = '<div class="tt">' + esc(o.name) + '</div><div class="td">被动 ' + o.passive + " · 激发 " + o.evoke + "</div>";
+        items.push('<span class="orb orb-' + esc(o.type || "") + '" data-tip="' + tip.replace(/"/g, "&quot;") + '">[' + esc(o.name) + " " + o.passive + "/" + o.evoke + "]</span>");
+      } else {
+        items.push('<span class="orb orb-empty">[·]</span>');
+      }
+    }
+    mechParts.push('<span class="dim">orbs   </span>' + items.join(""));
+  }
+  if (isCombat && (st.arrow_slots || (st.arrows && st.arrows.length))) {
+    const arrows = st.arrows || [];
+    const aItems = arrows.map((a) =>
+      '<span class="orb ' + (a.available ? "arrow-ok" : "arrow-used") + '">' +
+      (a.available ? "[箭:就绪]" : "[箭:" + esc(a.status || "已射") + "]") + "</span>"
+    );
+    mechParts.push('<span class="dim">arrows </span>' + aItems.join("") +
+      '<span class="dim">(' + (st.available_arrows ?? 0) + "/" + (st.arrow_slots ?? arrows.length) + ")</span>");
+  }
+  $("row-mech").style.display = mechParts.length ? "" : "none";
+  $("mech-line").innerHTML = mechParts.join("   ");
+
+  /* --- relic（带计数、激活高亮、已耗尽态） --- */
+  const relics = p.relics || [];
+  $("row-relic").style.display = relics.length ? "" : "none";
+  $("relic-line").innerHTML = '<span class="dim">relic  </span>' +
+    relics.map((r) => {
+      const cntTxt = r.show_counter && r.counter != null ? "(" + r.counter + ")" : "";
+      const stTxt = r.used_up || r.status === "Disabled" ? " · 已耗尽" : r.status === "Active" ? " · 就绪" : "";
+      const tip = '<div class="tt">' + esc(r.name) + esc(cntTxt) + esc(stTxt) +
+        '</div><div class="td">' + esc(fillVars(r.description, r.vars)) + "</div>";
+      const cls = "y relic" +
+        (r.used_up || r.status === "Disabled" ? " relic-used" : r.status === "Active" ? " relic-active" : "");
+      return '<span class="' + cls + '" data-tip="' + tip.replace(/"/g, "&quot;") + '">' +
+        esc(r.name) + (cntTxt ? '<span class="relic-cnt">' + esc(cntTxt) + "</span>" : "") + "</span>";
+    }).join(" · ");
+
+  /* --- potion（悬停实时 RNG Peek + 丢弃按钮） --- */
+  const potions = p.potions || [];
+  const maxPots = p.max_potion_slots || Math.max(potions.length, 2);
+  $("row-potion").style.display = potions.length ? "" : "none";
+  $("potion-line").innerHTML = '<span class="dim">potion(' + potions.length + "/" + maxPots + ") </span>" +
+    potions.map((pt, i) => {
+      const ptip = '<div class="tt">' + esc(pt.name) + '</div><div class="td">' + esc(fillVars(pt.description, pt.vars)) + "</div>";
+      return '<span class="potion-wrap"><span class="potion" data-potion="' + i + '" data-peek-potion="' + i + '" data-tip="' +
+        ptip.replace(/"/g, "&quot;") + '">[p' + i + "]" + esc(pt.name) + "</span>" +
+        '<span class="potion-drop" data-discard-potion="' + i + '" title="丢弃此药水">×</span></span>';
+    }).join("");
+
+  /* --- hand（珍稀度 + 升级+ + 实时目标伤害 + 附魔/折磨/重放 + 条件金框） --- */
+  const hand = $("hand");
+  if (st.decision === "combat_play" && st.hand && st.hand.length) {
+    const tgtIdx = clampTargetIdx(enemies);
+    hand.innerHTML = '<span class="dim" style="margin-right:4px">hand</span>' +
+      st.hand.map((c, i) => {
+        const t = String(c.type || "").toLowerCase();
+        const kw = (c.keywords || []).map(kwTitle).join("/");
+        const statHtml = cardStatDynamicHtml(c, tgtIdx);
+        const isStatus = t === "status";
+        const isCurse = t === "curse" || String(c.rarity || "").toLowerCase() === "curse";
+        const rc = rarityClass(c.rarity, c.type);
+        const tipHtml = cardTipHtml(c);
+        const glowCls = c.can_play ? (c.glow_gold ? " glow-gold" : c.glow_red ? " glow-red" : "") : "";
+        return '<span class="card' + (isStatus ? " status" : "") + (isCurse ? " curse" : "") +
+          (c.can_play ? "" : " dead") + glowCls + '" data-i="' + i + '"' +
+          (c.has_draw_peek ? ' data-peek-card="' + i + '"' : "") +
+          ' data-tip="' + tipHtml.replace(/"/g, "&quot;") + '">' +
+          '<span class="c">[' + (i + 1) + "]</span>" +
+          '<span class="n ' + rc + '">' + esc(c.name) + "</span>" + upgBadge(c) +
+          (statHtml ? '<span class="s"> ' + statHtml + "</span>" : "") +
+          '<span class="c"> ' + cardCostText(c) + "</span>" +
+          (c.star_cost ? '<span class="y"> ' + c.star_cost + "★</span>" : "") +
+          cardTagsHtml(c) +
+          (kw ? '<span class="p"> ' + esc(kw) + "</span>" : "") +
+          "</span>";
+      }).join("");
+  } else {
+    hand.innerHTML = "";
+  }
+}
+
+/* =========================================================
+   动态选人 / 模式 / 难度 / 修饰符（100% 源自游戏本体 catalog）
+   ========================================================= */
+function setAscension(val, quiet) {
+  const maxAsc = getMaxAscension();
+  const n = Math.max(0, Math.min(maxAsc, parseInt(val, 10)));
+  if (isNaN(n)) return;
+  persistPrefs({ ascension: n });
+  const info = getAscInfo(n);
+  document.querySelectorAll("[data-asc-val]").forEach((el) => { el.textContent = "A" + n; });
+  document.querySelectorAll("[data-asc-desc]").forEach((el) => {
+    el.textContent = info ? (stripRich(info.title) + ": " + stripRich(info.description)) : "";
+  });
+  document.querySelectorAll("[data-asc-preset]").forEach((el) => {
+    el.classList.toggle("on", Number(el.dataset.ascPreset) === n);
+  });
+  if (S.phase === "setup") renderPanel(S.st);
+  if (!quiet) line("cfg", "默认进阶已设为 <span class='o'>A" + n + "</span>" + (info ? " · " + esc(stripRich(info.title)) : ""), "t-cfg");
+}
+
+function setGameMode(modeId, isCustom) {
+  const patch = { gameMode: modeId };
+  if (isCustom != null) patch.isCustom = Boolean(isCustom);
+  if (modeId === "Dread") patch.ascension = getMaxAscension();
+  persistPrefs(patch);
+  if (S.phase === "setup") {
+    showCharSelect(Boolean(S.st && S.st.decision && S.st.decision !== "game_over"));
+  }
+}
+
+function toggleModifier(modId) {
+  const mods = new Set(S.cfg.modifiers || []);
+  if (mods.has(modId)) {
+    mods.delete(modId);
+  } else {
+    // 遵守本体的互斥修饰符规则 (ModelDb.MutuallyExclusiveModifiers)
+    const groups = S.catalog?.mutually_exclusive_modifiers || [];
+    groups.forEach((grp) => {
+      if (grp.includes(modId)) grp.forEach((other) => mods.delete(other));
+    });
+    mods.add(modId);
+  }
+  const arr = Array.from(mods);
+  persistPrefs({ isCustom: true, modifiers: arr });
+  document.querySelectorAll("[data-mod-id]").forEach((btn) => {
+    btn.classList.toggle("on", mods.has(btn.dataset.modId));
+  });
+}
+
+function showCharSelect(allowCancel) {
+  if (S.phase !== "setup") S.prevPhaseBeforeSetup = S.phase;
+  S.phase = "setup";
+  const chars = getCatalogCharacters();
+  S.sel = chars;
+  const canCancel = !!allowCancel && !!(S.st && S.st.decision && S.st.decision !== "game_over");
+  const maxAsc = getMaxAscension();
+  const ascInfo = getAscInfo(S.cfg.ascension);
+  const modes = getCatalogModes();
+  const curMode = modes.find((m) => m.id === S.cfg.gameMode) || modes[0];
+
+  line("run", "new session · 本体提取 " + chars.length + " 角色 · 模式 <span class='p'>" +
+    esc(getModeTitle(S.cfg.gameMode)) + (S.cfg.isCustom ? "+自定义" : "") +
+    "</span> · <span class='o' data-asc-val>A" + S.cfg.ascension + "</span>", "t-run");
+
+  /* 1. 动态角色列表（含愚者！） */
+  chars.forEach((ch, i) => {
+    const isLast = ch.id === S.cfg.character;
+    const relicNames = (ch.relics || []).map((r) => r.name).join(" / ");
+    const mechTag = ch.base_orb_slots > 0 ? "充能球×" + ch.base_orb_slots
+      : ch.base_arrow_slots > 0 ? "箭槽×" + ch.base_arrow_slots
+      : "";
+    const shortDesc = stripRich(ch.description || "").split(/[。\n]/)[0];
+    const el = document.createElement("div");
+    el.className = "ln optline";
+    el.innerHTML = '<span class="ts">' + now() + "</span>" +
+      '<span class="tag t-run">[char]</span>' +
+      '<span class="body"><span class="k">' + (i + 1) + ".</span>" +
+      "<b>" + esc(ch.name) + "</b>" +
+      ' <span class="dim">(' + esc(ch.id) + ")</span>" +
+      '  <span class="g">' + ch.starting_hp + "HP</span>" +
+      (relicNames ? ' · <span class="y">' + esc(relicNames) + "</span>" : "") +
+      (mechTag ? ' · <span class="c">' + esc(mechTag) + "</span>" : "") +
+      (shortDesc ? ' <span class="d">· ' + esc(shortDesc) + "</span>" : "") +
+      (isLast ? '  <span class="o">[上次]</span>' : "") +
+      "</span>";
+    el.onclick = () => startRun(ch.id);
+    $("log").appendChild(el);
+  });
+
+  /* 2. 动态游戏模式行（来自本体 GameMode + Custom） */
+  const modeEl = document.createElement("div");
+  modeEl.className = "ln";
+  const modeBtns = modes.map((m) =>
+    '<span class="cfg-btn' + (S.cfg.gameMode === m.id && !S.cfg.isCustom ? " on" : "") +
+    '" data-mode-id="' + esc(m.id) + '" title="' + esc(stripRich(m.description || "")) + '">' +
+    esc(stripRich(m.title)) + "</span>"
+  ).join("");
+  const customTitle = stripRich(S.catalog?.custom_mode?.title || "自定义");
+  modeEl.innerHTML = '<span class="ts">' + now() + "</span>" +
+    '<span class="tag t-cfg">[mode]</span>' +
+    '<span class="body cfg-row">' + modeBtns +
+      '<span class="cfg-btn' + (S.cfg.isCustom ? " on" : "") + '" data-toggle-custom="1">' +
+      esc(customTitle) + (S.cfg.modifiers?.length ? "(" + S.cfg.modifiers.length + ")" : "") + "</span>" +
+      (curMode?.description ? '<span class="dim">' + esc(stripRich(curMode.description).slice(0, 64)) + "</span>" : "") +
+    "</span>";
+  modeEl.querySelectorAll("[data-mode-id]").forEach((btn) => {
+    btn.onclick = () => setGameMode(btn.dataset.modeId, false);
+  });
+  modeEl.querySelector("[data-toggle-custom]").onclick = () => {
+    setGameMode(S.cfg.gameMode, !S.cfg.isCustom);
+  };
+  $("log").appendChild(modeEl);
+
+  /* 2b. 自定义修饰符列表（仅在开启自定义时展开） */
+  if (S.cfg.isCustom && S.catalog?.modifiers?.length) {
+    const modBox = document.createElement("div");
+    modBox.className = "mod-box";
+    const activeMods = new Set(S.cfg.modifiers || []);
+    S.catalog.modifiers.forEach((m) => {
+      const btn = document.createElement("span");
+      btn.className = "cfg-btn " + (m.kind === "good" ? "mod-good" : "mod-bad") + (activeMods.has(m.id) ? " on" : "");
+      btn.dataset.modId = m.id;
+      btn.textContent = stripRich(m.title);
+      const tip = '<div class="tt">' + esc(stripRich(m.title)) + '</div><div class="td">' + esc(stripRich(m.description)) + "</div>";
+      btn.setAttribute("data-tip", tip);
+      btn.onclick = () => toggleModifier(m.id);
+      modBox.appendChild(btn);
+    });
+    $("log").appendChild(modBox);
+  }
+
+  /* 3. 动态进阶调节行（0..maxAsc，带本体官方说明） */
+  const cfgEl = document.createElement("div");
+  cfgEl.className = "ln";
+  cfgEl.innerHTML = '<span class="ts">' + now() + "</span>" +
+    '<span class="tag t-cfg">[asc]</span>' +
+    '<span class="body cfg-row">' +
+      '<span class="o" data-asc-val>A' + S.cfg.ascension + "</span>" +
+      '<span class="cfg-btn" data-asc-step="-1">−</span>' +
+      '<span class="cfg-btn" data-asc-step="1">+</span>' +
+      '<span class="cfg-btn' + (S.cfg.ascension === 0 ? " on" : "") + '" data-asc-preset="0">A0</span>' +
+      '<span class="cfg-btn' + (S.cfg.ascension === 5 ? " on" : "") + '" data-asc-preset="5">A5</span>' +
+      '<span class="cfg-btn' + (S.cfg.ascension === maxAsc ? " on" : "") + '" data-asc-preset="' + maxAsc + '">A' + maxAsc + "</span>" +
+      '<span class="dim" data-asc-desc>' +
+      esc(ascInfo ? (stripRich(ascInfo.title) + ": " + stripRich(ascInfo.description)) : "") + "</span>" +
+    "</span>";
+  cfgEl.querySelectorAll("[data-asc-step]").forEach((btn) => {
+    btn.onclick = () => setAscension(S.cfg.ascension + Number(btn.dataset.ascStep), true);
+  });
+  cfgEl.querySelectorAll("[data-asc-preset]").forEach((btn) => {
+    btn.onclick = () => setAscension(Number(btn.dataset.ascPreset), true);
+  });
+  $("log").appendChild(cfgEl);
+
+  if (canCancel) {
+    const cancelEl = document.createElement("div");
+    cancelEl.className = "ln optline";
+    cancelEl.innerHTML = '<span class="ts">' + now() + "</span>" +
+      '<span class="tag t-io">[char]</span>' +
+      '<span class="body"><span class="k">0.</span><span class="dim">取消 · 返回当前对局</span></span>';
+    cancelEl.onclick = () => cancelCharSelect();
+    $("log").appendChild(cancelEl);
+  }
+
+  trim();
+  renderPanel(S.st);
+}
+
+function cancelCharSelect() {
+  if (S.phase !== "setup" || !S.st || !S.st.decision) return;
+  S.phase = S.prevPhaseBeforeSetup || "map";
+  line("io", "已取消重开 · 继续当前对局", "t-io");
+  apply(S.st);
+}
+
+/* =========================================================
+   选项渲染（含卡牌珍稀度着色 + 变化牌实时预览）
+   ========================================================= */
+function formatTransformBadge(trCard) {
+  if (!trCard) return "";
+  const rc = rarityClass(trCard.rarity, trCard.type);
+  const stat = cardStat(trCard);
+  return '<span class="tr-preview"><span class="dim">⇒</span> <span class="' + rc + '">' +
+    esc(trCard.name) + "</span>" +
+    '<span class="dim">(' + trCard.cost + "费" + (stat ? "·" + esc(stat) : "") + ")</span></span>";
+}
+
+/* =========================================================
+   商店完整渲染（卡牌 / 遗物 / 药水 / 删牌 / 离开）
+   ========================================================= */
+function renderShop(st) {
+  S.optGroup = (S.optGroup || 0) + 1;
+  const gold = st.player?.gold || 0;
+  const actions = [];
+  let num = 0;
+
+  function addSection(title) {
+    const sec = document.createElement("div");
+    sec.className = "ln shop-sec";
+    sec.innerHTML = '<span class="ts">' + now() + '</span><span class="tag t-io">[shop]</span><span class="body dim">── ' + esc(title) + " ──</span>";
+    $("log").appendChild(sec);
+  }
+
+  function addShopRow(itemAction, nameHtml, price, stocked, descHtml, tipHtml, extraTag, extraDataset) {
+    const canAfford = price == null || gold >= price;
+    const active = stocked !== false;
+    const idx = active ? num++ : -1;
+    if (active) actions.push(itemAction);
+    const el = document.createElement("div");
+    el.className = "ln optline" + (!active ? " sold" : !canAfford ? " cant-afford" : "");
+    if (tipHtml) el.setAttribute("data-tip", tipHtml);
+    if (extraDataset) {
+      Object.keys(extraDataset).forEach((k) => { el.dataset[k] = String(extraDataset[k]); });
+    }
+    el.innerHTML = '<span class="ts">' + now() + "</span>" +
+      '<span class="tag t-io">[shop]</span>' +
+      '<span class="body"><span class="k">' + (active ? (idx + 1) + "." : "—") + "</span>" +
+      nameHtml +
+      (price != null ? ' <span class="' + (canAfford ? "y" : "r") + '">' + price + "g</span>" : "") +
+      (extraTag || "") +
+      (!active ? ' <span class="dim">[已售]</span>' : "") +
+      (descHtml ? '<span class="d">  ' + descHtml + "</span>" : "") + "</span>";
+    if (active) el.onclick = () => choose(idx);
+    $("log").appendChild(el);
+  }
+
+  const cards = st.cards || [];
+  if (cards.length) {
+    addSection("卡牌 (当前 " + gold + "g)");
+    cards.forEach((c) => {
+      const stat = cardStat(c);
+      const nh = cardNameHtml(c) +
+        '<span class="dim"> ' + cardCostText(c, c.card_cost) + "</span>" +
+        (stat ? '<span class="dim"> ' + esc(stat) + "</span>" : "") +
+        cardTagsHtml(c);
+      const sale = c.on_sale ? ' <span class="g">[特价]</span>' : "";
+      addShopRow(
+        { kind: "buy_card", index: c.index, label: c.name },
+        nh, c.cost, c.is_stocked,
+        esc(fillVars(c.description, c.stats)),
+        cardTipHtml(c, c.card_cost),
+        sale
+      );
+    });
+  }
+
+  const relics = st.relics || [];
+  if (relics.length) {
+    addSection("遗物");
+    relics.forEach((r) => {
+      const tip = '<div class="tt">' + esc(r.name) + '</div><div class="td">' + esc(fillVars(r.description)) + "</div>";
+      addShopRow(
+        { kind: "buy_relic", index: r.index, label: r.name },
+        '<span class="y">' + esc(r.name) + "</span>",
+        r.cost, r.is_stocked, esc(fillVars(r.description)), tip, "",
+        r.is_stocked ? { peekShopRelic: r.index } : null
+      );
+    });
+  }
+
+  const potions = st.potions || [];
+  if (potions.length) {
+    addSection("药水");
+    potions.forEach((pt) => {
+      const tip = '<div class="tt">' + esc(pt.name) + '</div><div class="td">' + esc(fillVars(pt.description)) + "</div>";
+      addShopRow(
+        { kind: "buy_potion", index: pt.index, label: pt.name },
+        '<span class="p">' + esc(pt.name) + "</span>",
+        pt.cost, pt.is_stocked, esc(fillVars(pt.description)), tip, ""
+      );
+    });
+  }
+
+  if (st.card_removal_cost != null) {
+    addSection("服务");
+    const avail = st.card_removal_available !== false;
+    addShopRow(
+      { kind: "remove_card", label: "移除卡牌" },
+      '<span class="r">移除一张牌</span>',
+      st.card_removal_cost, avail, "从牌组永久删除一张牌", "", ""
+    );
+  }
+
+  S.sel = actions;
+  const leave = document.createElement("div");
+  leave.className = "ln optline";
+  leave.innerHTML = '<span class="ts">' + now() + "</span>" +
+    '<span class="tag t-io">[shop]</span>' +
+    '<span class="body"><span class="k">0.</span><span class="dim">离开商店 / leave</span></span>';
+  leave.onclick = () => choose(-1);
+  $("log").appendChild(leave);
+  trim();
+}
+
+function renderOptions(st, kind) {
+  if (st.decision === "shop") {
+    renderShop(st);
+    return;
+  }
+  S.optGroup = (S.optGroup || 0) + 1;
+  const group = S.optGroup;
+  const items = st.options || st.choices || st.cards || st.bundles || [];
+  S.sel = items;
+  if (!items.length) return;
+  const multi = st.decision === "card_select" && (st.max_select || 1) > 1;
+  const isMap = st.decision === "map_select";
+  const isCardList = st.decision === "card_reward" || st.decision === "card_select";
+  const isCampfire = st.decision === "card_select" && st.context?.room_type === "RestSite";
+
+  items.forEach((o, i) => {
+    const el = document.createElement("div");
+    el.className = "ln optline";
+    let nameHtml, desc;
+    if (o.cards && o.cards.length) {
+      nameHtml = "<b>" + esc(o.bundle_name || ("卡包 #" + (i + 1))) + "</b>";
+      desc = o.cards.map((c) => {
+        const stat = cardStat(c);
+        const cTip = cardTipHtml(c).replace(/"/g, "&quot;");
+        return '<span data-tip="' + cTip + '">' + cardNameHtml(c) +
+          '<span class="dim">(' + cardCostText(c) + (stat ? "·" + esc(stat) : "") + ")</span>" +
+          cardTagsHtml(c) + "</span>";
+      }).join('<span class="dim"> / </span>');
+    } else if (isMap) {
+      const nKey = o.col + "," + o.row;
+      const glyph = NODE_CHAR[o.type] || "?";
+      nameHtml = "<span>[" + glyph + "] " + esc(NODE_NAME[o.type] || o.type) + "</span>";
+      const preview = S.lastMapCtrl?.summaryOf ? S.lastMapCtrl.summaryOf(nKey) : "";
+      desc = esc("F" + String(o.row).padStart(2, "0") + " · c" + o.col + (preview ? "  ·  " + preview : ""));
+    } else if (isCardList || o.rarity) {
+      const stat = cardStat(o);
+      const kw = (o.keywords || []).map(kwTitle).join("/");
+      nameHtml = cardNameHtml(o) +
+        '<span class="dim"> ' + cardCostText(o) + "</span>" +
+        (stat ? '<span class="dim"> ' + esc(stat) + "</span>" : "") +
+        cardTagsHtml(o) +
+        (kw ? '<span class="p"> ' + esc(kw) + "</span>" : "") +
+        (o.rarity ? '<span class="dim"> [' + esc(rarityCn(o.rarity)) + "]</span>" : "");
+      if (isCampfire) {
+        const upgDiff = formatUpgradeDiff(o);
+        if (upgDiff) nameHtml += '<span class="upg-preview">↑ ' + esc(upgDiff) + "</span>";
+      }
+      let cTip = cardTipHtml(o);
+      if (st.decision === "card_select" && o.after_transform && !isCampfire) {
+        const tr = o.after_transform;
+        const trStat = cardStat(tr);
+        cTip += '<div class="tp"><div class="tp-lbl">RNG 预测 · 若执行变化</div><div>' +
+          cardNameHtml(tr) + '<span class="dim"> · ' + cardCostText(tr) + (trStat ? " · " + esc(trStat) : "") +
+          '</span><div class="td">' + esc(fillVars(tr.description, tr.stats)) + "</div></div></div>";
+        el.dataset.peekSelect = String(i);
+      }
+      el.setAttribute("data-tip", cTip);
+      desc = esc(fillVars(o.description, o.vars || o.stats) || "");
+    } else {
+      nameHtml = "<span>" + esc(o.title || o.name || o.label || NODE_NAME[o.type] || o.type || ("option " + i)) + "</span>";
+      desc = esc(fillVars(o.description, o.vars || o.stats) || (o.cost != null ? o.cost + " 费" : "") || "");
+      if (st.decision === "event_choice") {
+        const evTip = '<div class="tt">' + esc(o.title || o.name || ("选项 " + (i + 1))) +
+          '</div><div class="td">' + esc(fillVars(o.description, o.vars || o.stats) || "") + "</div>";
+        el.setAttribute("data-tip", evTip);
+        el.dataset.peekEvent = String(o.index != null ? o.index : i);
+      }
+    }
+    const picked = S.pendingSel && S.pendingSel.indexOf(i) >= 0;
+    el.innerHTML = '<span class="ts">' + now() + "</span>" +
+      '<span class="tag t-' + kind + '">[' + kind + "]</span>" +
+      '<span class="body"><span class="k">' + (picked ? "✓" : (i + 1) + ".") + "</span>" +
+      nameHtml +
+      (desc ? '<span class="d">  ' + desc.replace(/\n/g, " ") + "</span>" : "") + "</span>";
+    el.onclick = () => choose(i);
+    if (isMap) {
+      const nKey = o.col + "," + o.row;
+      el.onmouseenter = () => S.lastMapCtrl?.highlight(nKey);
+      el.onmouseleave = () => S.lastMapCtrl?.clear();
+    }
+    el.dataset.optIndex = i;
+    el.dataset.g = String(group);
+    $("log").appendChild(el);
+  });
+
+  if (multi) {
+    const conf = document.createElement("div");
+    conf.className = "ln optline";
+    const n = (S.pendingSel || []).length;
+    conf.innerHTML = '<span class="ts">' + now() + "</span>" +
+      '<span class="tag t-' + kind + '">[' + kind + "]</span>" +
+      '<span class="body"><span class="k">↵</span><span class="g">确认已选 ' + n +
+      ' 张</span><span class="d">  (回车提交 · 勾选变化牌时实时重算下一张变化结果)</span></span>';
+    conf.dataset.g = String(group);
+    conf.onclick = () => submitSelect();
+    $("log").appendChild(conf);
+  }
+
+  if (!multi && !isMap) {
+    const skip = document.createElement("div");
+    skip.className = "ln optline";
+    skip.innerHTML = '<span class="ts">' + now() + "</span>" +
+      '<span class="tag t-' + kind + '">[' + kind + "]</span>" +
+      '<span class="body"><span class="k">' + (items.length + 1) + ".</span>" +
+      '<span class="dim">跳过 / skip</span></span>';
+    skip.onclick = () => choose(-1);
+    $("log").appendChild(skip);
+  }
+  trim();
+}
+
+async function refreshMultiTransformPreviews() {
+  if (!S.st || S.st.decision !== "card_select") return;
+  const r = await api({ cmd: "peek_transform", selected_indices: S.pendingSel || [] });
+  if (!r || r.type !== "peek_transform") return;
+  $("log").querySelectorAll(".optline").forEach((el) => {
+    if (String(S.optGroup) !== el.dataset.g) return;
+    const idx = el.dataset.optIndex;
+    const slot = el.querySelector("[data-tr-idx]");
+    if (!slot || idx == null) return;
+    const pred = (r.selected && r.selected[idx]) || (r.next && r.next[idx]);
+    slot.innerHTML = pred ? formatTransformBadge(pred) : "";
+  });
+}
+
+/* =========================================================
+   决策状态机
+   ========================================================= */
+async function apply(st) {
+  S.prev = S.st;
+  S.st = st;
+  if (st && st._meta) S.runMeta = st._meta;
+  const d = st.decision || st.type;
+  if (S.prev) afterCombat(S.prev, st);
+
+  if (st.type === "error") {
+    S.phase = "error";
+    line("err", esc(st.message || "engine error"), "t-err");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "combat_play") {
+    const wasCombat = S.phase === "combat";
+    S.phase = "combat";
+    if (!wasCombat) {
+      S.targetIdx = 0;
+      checkpoint();
+      line("combat", "enter combat · round " + st.round + " · energy " + st.energy + "/" + st.max_energy, "t-combat");
+      (st.enemies || []).forEach((e) => {
+        line("combat", esc(e.name) + "  hp=" + e.hp + "/" + e.max_hp + "  intent=" + esc(intentPlain(e)), "t-combat");
+      });
+    } else {
+      clampTargetIdx(st.enemies || []);
+    }
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "event_choice") {
+    S.phase = "event";
+    line("event", "<b>" + esc(st.event_name || "event") + "</b> · " + ((st.options || []).length) + " options", "t-io");
+    if (st.description) {
+      line("event", '<span class="event-desc">' + esc(stripRich(st.description)) + "</span>", "t-io");
+    }
+    renderOptions(st, "event");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "map_select") {
+    S.phase = "map";
+    line("map", "act " + (st.act || st.context?.act || 1) + " · " + esc(st.act_name || st.context?.act_name || "") +
+      " · floor " + (st.context?.floor || "?") + " · select next node", "t-map");
+    await showMap();
+    renderOptions(st, "map");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "card_reward") {
+    S.phase = "reward";
+    if (st.rewards_collected && st.rewards_collected.length) {
+      const loot = st.rewards_collected.map((rw) => {
+        if (rw.kind === "gold") return '<span class="y">+' + rw.amount + "g</span>";
+        if (rw.kind === "relic") return '<span class="y">遗物「' + esc(rw.name) + "」</span>";
+        if (rw.kind === "potion") return '<span class="p">药水「' + esc(rw.name) + "」</span>";
+        return "";
+      }).filter(Boolean).join(" · ");
+      if (loot) line("reward", "战利品: " + loot, "t-reward");
+    }
+    line("reward", "card reward · choose one", "t-reward");
+    renderOptions(st, "reward");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "card_select") {
+    S.phase = "select";
+    const cards = st.cards || [];
+    const max = st.max_select || 1;
+    S.pendingSel = [];
+    const isCamp = st.context?.room_type === "RestSite";
+    line("select", "card_select · 需选 " + (st.min_select || 1) + "–" + max + " 张 · 共 " + cards.length +
+      " 张 <span class='dim'>" + (isCamp ? "(↑ 为升级对比，悬停看详情)" : "(悬停卡牌自动显示升级/变化预测)") + "</span>", "t-reward");
+    renderOptions(st, "select");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "bundle_select") {
+    S.phase = "bundle";
+    line("select", "bundle_select · " + ((st.bundles || []).length) + " bundles", "t-reward");
+    renderOptions(st, "select");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "rest_site") {
+    S.phase = "rest";
+    line("rest", "rest site", "t-io");
+    renderOptions(st, "rest");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "shop") {
+    S.phase = "shop";
+    line("shop", "merchant", "t-io");
+    renderOptions(st, "shop");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "game_over") {
+    S.phase = "over";
+    const p = st.player || {};
+    const won = Boolean(st.victory);
+    const gm = st.context?.game_mode || S.cfg.gameMode;
+    const asc = st.context?.ascension ?? S.cfg.ascension;
+    line("run", (won ? '<span class="g">VICTORY 通关!</span>' : '<span class="r">DEFEAT 阵亡</span>') +
+      " · " + esc(p.name || "") + " [" + esc(getModeTitle(gm)) + "·A" + asc + "]" +
+      " · Act " + (st.act || st.context?.act || "?") + " F" + (st.floor || st.context?.floor || "?"), won ? "t-ok" : "t-err");
+    line("run", "结算 · hp " + (p.hp ?? 0) + "/" + (p.max_hp ?? "?") +
+      " · gold " + (p.gold ?? 0) + "g · 牌组 " + (p.deck_size ?? 0) + " 张 · 遗物 " + ((p.relics || []).length) + " 件" +
+      ' · <span class="o">按 n 或点 new 选人重开</span>', "t-io");
+    renderPanel(st);
+    return;
+  }
+
+  line("io", esc(d), "t-io");
+  renderPanel(st);
+}
+
+function afterCombat(prev, next) {
+  if (!prev || prev.decision !== "combat_play" || next.decision === "combat_play") return;
+  const a = prev.player || {}, b = next.player || {};
+  const heal = (b.hp || 0) - (a.hp || 0);
+  line("ok", "战斗结束 · hp " + (b.hp || "?") + "/" + (b.max_hp || "?") +
+    (heal > 0 ? '  <span class="g">+' + heal + "</span>" : ""), "t-ok");
+  if (heal > 0) {
+    const relicNames = (b.relics || []).map((r) => r.name).join(" · ");
+    line("relic", "战后回复 " + heal + " hp" + (relicNames ? "  <span class='dim'>[" + esc(relicNames) + "]</span>" : ""), "t-relic");
+  }
+}
+
+/* =========================================================
+   游戏动作
+   ========================================================= */
+async function send(payload, note) {
+  if (note) userLine(note);
+  const st = await api(payload);
+  await apply(st);
+  return st;
+}
+
+function startRun(character, ascension, gameMode) {
+  const chars = getCatalogCharacters();
+  const chObj = findCharacter(character) || findCharacter(S.cfg.character) || chars[0] || { id: "Ironclad" };
+  const maxAsc = getMaxAscension();
+  const asc = (ascension != null && !isNaN(Number(ascension)))
+    ? Math.max(0, Math.min(maxAsc, Number(ascension)))
+    : S.cfg.ascension;
+  const mode = gameMode || S.cfg.gameMode || "Standard";
+
+  S.cfg.character = chObj.id;
+  S.cfg.ascension = asc;
+  S.cfg.gameMode = mode;
+  S.st = null;
+  S.prev = null;
+  S.targetIdx = 0;
+
+  return send(
+    {
+      cmd: "start_run",
+      character: chObj.id,
+      game_mode: mode,
+      is_custom: Boolean(S.cfg.isCustom),
+      modifiers: S.cfg.isCustom ? (S.cfg.modifiers || []) : [],
+      ascension: asc,
+      lang: "zh",
+    },
+    "trace --profile=" + chObj.id.toLowerCase() + " --mode=" + mode.toLowerCase() + " --level=a" + asc
+  );
+}
+
+async function play(i, explicitTarget) {
+  const st = S.st;
+  if (!st || st.decision !== "combat_play") return;
+  const card = st.hand[i];
+  if (!card || !card.can_play) return;
+  const before = st;
+  const enemies = before.enemies || [];
+  const tgtIdx = explicitTarget != null ? explicitTarget : clampTargetIdx(enemies);
+  const tgtEnemy = enemies[tgtIdx] || enemies[0] || {};
+  const needsTarget = card.target_type === "AnyEnemy";
+  userLine(card.name + upgText(card) + (needsTarget && tgtEnemy.name ? " → " + tgtEnemy.name : ""));
+  const next = await api({
+    cmd: "action",
+    action: "play_card",
+    args: { card_index: i, target_index: tgtIdx },
+  });
+  if (next && next.decision === "combat_play") {
+    const e0 = tgtEnemy;
+    const e1 = (next.enemies || [])[tgtIdx] || (next.enemies || [])[0] || {};
+    const dmg = (e0.hp || 0) - (e1.hp || 0);
+    line("play", cardNameHtml(card) + (needsTarget && e0.name ? " → " + esc(e0.name) : "") +
+      "  " + cardCostText(card) + (card.star_cost ? "·" + card.star_cost + "★" : "") +
+      (card.replay_count > 0 ? ' <span class="c">重放×' + (card.replay_count + 1) + "</span>" : "") +
+      (dmg > 0 ? '  <span class="r">-' + dmg + "</span>" : "") +
+      "  energy=" + next.energy + "/" + next.max_energy, "t-play");
+    if (dmg > 0) {
+      line("hit", esc(e1.name || "") + "  hp " + e0.hp + " → " + e1.hp +
+        (e1.block ? "  block=" + e1.block : "") +
+        '  <span class="dim">draw ' + (next.draw_pile_count || 0) + " / disc " + (next.discard_pile_count || 0) + "</span>", "t-combat");
+    }
+  }
+  await apply(next);
+}
+
+async function discardPotion(i) {
+  const st = S.st;
+  if (!st) return;
+  const pt = ((st.player || {}).potions || [])[i];
+  if (!pt) return;
+  userLine("discard [p" + i + "] " + pt.name);
+  const r = await api({ cmd: "action", action: "discard_potion", args: { potion_index: i } });
+  line("potion", "已丢弃 " + esc(pt.name), "t-io");
+  await apply(r);
+}
+
+async function usePotion(i) {
+  const st = S.st;
+  if (!st) return;
+  const pt = ((st.player || {}).potions || [])[i];
+  if (!pt) return;
+  userLine("[p" + i + "] " + pt.name);
+  const args = { potion_index: i };
+  if (st.enemies && st.enemies.length) args.target_index = clampTargetIdx(st.enemies);
+  const r = await api({ cmd: "action", action: "use_potion", args });
+  line("potion", "used " + esc(pt.name), "t-hand");
+  await apply(r);
+}
+
+async function endTurn() {
+  const st = S.st;
+  if (!st || st.decision !== "combat_play") return;
+  const before = st;
+  userLine("e");
+  const next = await api({ cmd: "action", action: "end_turn" });
+  if (next && next.decision === "combat_play") {
+    const p0 = before.player || {}, p1 = next.player || {};
+    const lost = (p0.hp || 0) - (p1.hp || 0);
+    line("turn", "end turn · round " + next.round + " · energy " + next.energy + "/" + next.max_energy, "t-turn");
+    if (lost > 0) {
+      line("enemy", "incoming " + lost + "  hp=" + p1.hp + "/" + p1.max_hp + "  block=" + (p1.block || 0), "t-enemy");
+    }
+  }
+  await apply(next);
+}
+
+async function choose(i) {
+  if (S.phase === "setup") {
+    if (i < 0) { cancelCharSelect(); return; }
+    const ch = getCatalogCharacters()[i];
+    if (ch) await startRun(ch.id);
+    return;
+  }
+  const st = S.st;
+  if (!st) return;
+  const d = st.decision;
+  const items = st.options || st.choices || st.cards || [];
+
+  if (d === "card_select") {
+    const max = st.max_select || 1;
+    const items2 = st.cards || [];
+    if (i < 0) {
+      userLine("skip");
+      const r = await api({ cmd: "action", action: "skip_select" });
+      line("select", "skipped", "t-reward");
+      await apply(r);
+      return;
+    }
+    const o = items2[i];
+    if (!o) return;
+    if (max <= 1) {
+      userLine(o.name);
+      const r = await api({ cmd: "action", action: "select_cards", args: { indices: String(o.index != null ? o.index : i) } });
+      line("select", "picked " + cardNameHtml(o), "t-reward");
+      await apply(r);
+      return;
+    }
+    S.pendingSel = S.pendingSel || [];
+    const at = S.pendingSel.indexOf(i);
+    if (at >= 0) S.pendingSel.splice(at, 1); else S.pendingSel.push(i);
+    line("select", "toggle " + cardNameHtml(o) + " · selected " + S.pendingSel.length + "/" + max, "t-reward");
+    refreshOptions();
+    refreshMultiTransformPreviews();
+    return;
+  }
+
+  if (d === "bundle_select") {
+    const o = (st.bundles || [])[i];
+    if (!o) return;
+    userLine("bundle " + i);
+    const r = await api({ cmd: "action", action: "select_bundle", args: { bundle_index: o.index != null ? o.index : i } });
+    await apply(r);
+    return;
+  }
+
+  if (d === "shop") {
+    if (i < 0) {
+      userLine("leave shop");
+      const r = await api({ cmd: "action", action: "leave_room" });
+      await apply(r);
+      return;
+    }
+    const act = (S.sel || [])[i];
+    if (!act) return;
+    userLine(act.kind + " " + (act.label || ""));
+    let r;
+    if (act.kind === "buy_card") r = await api({ cmd: "action", action: "buy_card", args: { card_index: act.index } });
+    else if (act.kind === "buy_relic") r = await api({ cmd: "action", action: "buy_relic", args: { relic_index: act.index } });
+    else if (act.kind === "buy_potion") r = await api({ cmd: "action", action: "buy_potion", args: { potion_index: act.index } });
+    else if (act.kind === "remove_card") r = await api({ cmd: "action", action: "remove_card" });
+    else return;
+    await apply(r);
+    return;
+  }
+
+  if (d === "event_choice" || d === "rest_site") {
+    if (i < 0) {
+      const r = await api({ cmd: "action", action: "leave_room" });
+      userLine("leave");
+      await apply(r);
+      return;
+    }
+    const o = items[i];
+    userLine(o ? (o.title || o.name || o.type) : "option " + i);
+    const r = await api({ cmd: "action", action: "choose_option", args: { option_index: o ? (o.index != null ? o.index : i) : i } });
+    await apply(r);
+    return;
+  }
+
+  if (d === "map_select") {
+    const o = items[i];
+    if (!o) return;
+    userLine("node F" + String(o.row).padStart(2, "0") + " c" + o.col + " (" + (NODE_CN[o.type] || o.type) + ")");
+    const r = await api({ cmd: "action", action: "select_map_node", args: { col: o.col, row: o.row } });
+    line("map", "enter F" + String(o.row).padStart(2, "0") + " c" + o.col + " · " + esc(NODE_CN[o.type] || o.type), "t-map");
+    await apply(r);
+    return;
+  }
+
+  if (d === "card_reward") {
+    if (i < 0) {
+      userLine("skip");
+      const r = await api({ cmd: "action", action: "skip_card_reward" });
+      line("reward", "skipped", "t-reward");
+      await apply(r);
+      return;
+    }
+    const o = items[i];
+    if (!o) return;
+    userLine(o.name || ("card " + i));
+    const r = await api({ cmd: "action", action: "select_card_reward", args: { card_index: o.index != null ? o.index : i } });
+    line("reward", "took " + cardNameHtml(o), "t-reward");
+    await apply(r);
+  }
+}
+
+async function submitSelect() {
+  const st = S.st;
+  if (!st || st.decision !== "card_select") return;
+  const idx = (S.pendingSel || []).map((i) => {
+    const c = (st.cards || [])[i];
+    return c && c.index != null ? c.index : i;
+  });
+  if (!idx.length) return;
+  userLine("select " + idx.join(","));
+  const r = await api({ cmd: "action", action: "select_cards", args: { indices: idx.join(",") } });
+  line("select", "picked " + idx.length + " · indices " + idx.join(","), "t-reward");
+  S.pendingSel = [];
+  await apply(r);
+}
+
+function refreshOptions() {
+  if (!S.st) return;
+  $("log").querySelectorAll(".optline").forEach((el) => {
+    if (String(S.optGroup) !== el.dataset.g) return;
+    const i = Number(el.dataset.optIndex);
+    if (isNaN(i)) {
+      const kEl = el.querySelector(".g");
+      if (kEl) kEl.textContent = "确认已选 " + (S.pendingSel || []).length + " 张";
+      return;
+    }
+    const picked = S.pendingSel.indexOf(i) >= 0;
+    const kEl = el.querySelector(".k");
+    if (kEl) kEl.textContent = picked ? "✓" : (i + 1) + ".";
+  });
+}
+
+/* =========================================================
+   交互式 SVG DAG 地图
+   ========================================================= */
+async function showMap(forceMode) {
+  const r = await api({ cmd: "get_map" });
+  if (!r || r.type === "error") {
+    line("map", "取地图失败 · " + esc(r?.message || "no map"), "t-err");
+    return;
+  }
+  S.lastMap = r;
+  const selectable = S.st?.decision === "map_select" ? (S.st.choices || []) : [];
+  drawMap(r, selectable, forceMode || S.cfg.mapMode);
+}
+
+function buildMapGraph(map, selectable) {
+  const nodes = new Map(), fwd = new Map(), rev = new Map(), edges = [];
+  let minRow = Infinity, maxRow = -Infinity, minCol = 0, maxCol = 6;
+
+  function addNode(n) {
+    const k = n.col + "," + n.row;
+    nodes.set(k, n);
+    if (!fwd.has(k)) fwd.set(k, []);
+    if (!rev.has(k)) rev.set(k, []);
+    if (n.row < minRow) minRow = n.row;
+    if (n.row > maxRow) maxRow = n.row;
+    if (n.col < minCol) minCol = n.col;
+    if (n.col > maxCol) maxCol = n.col;
+    return k;
+  }
+
+  (map.rows || []).forEach((rowArr) => (rowArr || []).forEach(addNode));
+
+  let bossKey = null;
+  if (map.boss && map.boss.row != null) {
+    const bn = Object.assign({ children: [], visited: false, current: false }, map.boss);
+    if (bn.col == null) bn.col = Math.floor((minCol + maxCol) / 2);
+    bossKey = addNode(bn);
+  }
+
+  nodes.forEach((n, k) => {
+    (n.children || []).forEach((ch) => {
+      const ck = ch.col + "," + ch.row;
+      if (!nodes.has(ck)) return;
+      fwd.get(k).push(ck);
+      rev.get(ck).push(k);
+      edges.push({ id: k + "->" + ck, fromKey: k, toKey: ck, from: n, to: nodes.get(ck), isBoss: ck === bossKey });
+    });
+  });
+
+  const cur = map.current_coord;
+  const curKey = cur ? cur.col + "," + cur.row : null;
+  const selMap = new Map();
+  (selectable || []).forEach((c, idx) => selMap.set(c.col + "," + c.row, { choice: c, optIdx: idx }));
+
+  const reachable = new Set();
+  const seeds = [];
+  if (selMap.size > 0) {
+    selMap.forEach((_, k) => seeds.push(k));
+    if (curKey && nodes.has(curKey)) reachable.add(curKey);
+  } else if (curKey && nodes.has(curKey)) {
+    seeds.push(curKey);
+  } else {
+    nodes.forEach((n, k) => { if (n.row === minRow) seeds.push(k); });
+  }
+  const q = seeds.slice();
+  q.forEach((k) => reachable.add(k));
+  while (q.length) {
+    const u = q.shift();
+    (fwd.get(u) || []).forEach((v) => {
+      if (!reachable.has(v)) { reachable.add(v); q.push(v); }
+    });
+  }
+
+  const dpMemo = new Map();
+  function maxAlongPath(k, matchFn) {
+    const mk = k + "|" + matchFn.tag;
+    if (dpMemo.has(mk)) return dpMemo.get(mk);
+    const n = nodes.get(k);
+    if (!n) return 0;
+    const self = matchFn(n) ? 1 : 0;
+    let bestChild = 0;
+    (fwd.get(k) || []).forEach((v) => {
+      const val = maxAlongPath(v, matchFn);
+      if (val > bestChild) bestChild = val;
+    });
+    const res = self + bestChild;
+    dpMemo.set(mk, res);
+    return res;
+  }
+  const isElite = (n) => n.type === "Elite"; isElite.tag = "E";
+  const isRest = (n) => n.type === "RestSite" || n.type === "Rest"; isRest.tag = "+";
+  const isShop = (n) => n.type === "Shop"; isShop.tag = "$";
+  const isEvent = (n) => n.type === "Event" || n.type === "Unknown" || n.type === "Ancient"; isEvent.tag = "?";
+
+  function routeSummary(k) {
+    if (!nodes.has(k)) return "";
+    const e = maxAlongPath(k, isElite), r = maxAlongPath(k, isRest), s = maxAlongPath(k, isShop), qm = maxAlongPath(k, isEvent);
+    const parts = [];
+    if (e) parts.push("最多" + e + "精英");
+    if (r) parts.push(r + "休息");
+    if (s) parts.push(s + "商店");
+    if (!parts.length && qm) parts.push(qm + "事件");
+    return parts.join(" · ");
+  }
+
+  function traceNode(k) {
+    const fwdNodes = new Set([k]), fwdEdges = new Set();
+    const bwdNodes = new Set([k]), bwdEdges = new Set();
+    const fq = [k];
+    while (fq.length) {
+      const u = fq.shift();
+      (fwd.get(u) || []).forEach((v) => {
+        fwdEdges.add(u + "->" + v);
+        if (!fwdNodes.has(v)) { fwdNodes.add(v); fq.push(v); }
+      });
+    }
+    const bq = [k];
+    while (bq.length) {
+      const v = bq.shift();
+      (rev.get(v) || []).forEach((u) => {
+        const un = nodes.get(u);
+        const allow = !reachable.has(k) || reachable.has(u) || (un && (un.visited || un.current));
+        if (!allow) return;
+        bwdEdges.add(u + "->" + v);
+        if (!bwdNodes.has(u)) { bwdNodes.add(u); bq.push(u); }
+      });
+    }
+    return { fwdNodes, fwdEdges, bwdNodes, bwdEdges };
+  }
+
+  return { nodes, fwd, rev, edges, bossKey, cur, curKey, selMap, reachable, minRow, maxRow, minCol, maxCol, routeSummary, traceNode };
+}
+
+function drawMap(map, selectable, initialMode) {
+  const g = buildMapGraph(map, selectable);
+  if (!g.nodes.size) { line("map", "地图为空", "t-err"); return; }
+
+  const box = document.createElement("div");
+  box.className = "mapbox";
+  $("log").appendChild(box);
+  let mode = initialMode || "full";
+
+  function render() {
+    const light = isLightTheme();
+    const curRow = g.cur ? g.cur.row : 0;
+    const lo = mode === "local" ? Math.max(g.minRow, curRow - 1) : g.minRow;
+    const hi = mode === "local" ? Math.min(g.maxRow, Math.max(g.minRow + 7, curRow + 7)) : g.maxRow;
+
+    const numCols = g.maxCol - g.minCol + 1;
+    const numRows = hi - lo + 1;
+    const COL_W = 54, ROW_H = mode === "local" ? 36 : 30, CHIP_W = 32, CHIP_H = 17;
+    const PAD_L = 42, PAD_R = 18, PAD_T = 16;
+    const showEntry = curRow === 0 && lo === g.minRow && g.selMap.size > 0;
+    const PAD_B = showEntry ? 42 : 20;
+
+    const W = PAD_L + (numCols - 1) * COL_W + CHIP_W + PAD_R;
+    const H = PAD_T + (numRows - 1) * ROW_H + CHIP_H + PAD_B;
+    const cx = (col) => PAD_L + (col - g.minCol) * COL_W + CHIP_W / 2;
+    const cy = (row) => PAD_T + (hi - row) * ROW_H + CHIP_H / 2;
+
+    const act = map.context?.act || 1;
+    const actName = map.context?.act_name || "";
+    const bossName = map.boss?.name || map.context?.boss?.name || "Boss";
+
+    const svgParts = ['<svg class="map-svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '">'];
+
+    for (let r = hi; r >= lo; r--) {
+      const y = cy(r);
+      const isBossRow = g.bossKey && g.nodes.get(g.bossKey).row === r;
+      const isCurRow = g.cur && g.cur.row === r;
+      svgParts.push('<line class="floor-guide" x1="' + (PAD_L - 4) + '" y1="' + y + '" x2="' + (W - PAD_R + 4) + '" y2="' + y + '"/>');
+      const lbl = isBossRow ? "BOSS" : (isCurRow ? "▸" : " ") + "F" + String(r).padStart(2, "0");
+      svgParts.push('<text class="floor-lbl' + (isCurRow ? " cur" : isBossRow ? " boss" : "") + '" x="' + (PAD_L - 8) + '" y="' + (y + 3.5) + '" text-anchor="end">' + lbl + "</text>");
+    }
+
+    for (let c = g.minCol; c <= g.maxCol; c++) {
+      svgParts.push('<text class="col-lbl" x="' + cx(c) + '" y="' + (H - 5) + '" text-anchor="middle">c' + c + "</text>");
+    }
+
+    if (showEntry) {
+      const startX = cx(Math.floor((g.minCol + g.maxCol) / 2));
+      const startY = cy(lo) + CHIP_H / 2 + 15;
+      g.selMap.forEach((_, k) => {
+        const n = g.nodes.get(k);
+        if (!n || n.row !== lo) return;
+        const tx = cx(n.col), ty = cy(n.row) + CHIP_H / 2, midY = (startY + ty) / 2;
+        svgParts.push('<path class="medge e-entry" data-edge="START->' + k + '" d="M' +
+          startX + "," + startY + " C" + startX + "," + midY + " " + tx + "," + midY + " " + tx + "," + ty + '"/>');
+      });
+      svgParts.push('<text class="col-lbl" x="' + startX + '" y="' + (startY + 10) + '" text-anchor="middle" style="fill:var(--orange)">START</text>');
+    }
+
+    const visEdges = g.edges.filter((e) => e.from.row >= lo && e.from.row <= hi && e.to.row >= lo && e.to.row <= hi);
+    const edgeRank = (e) => {
+      if (g.curKey === e.fromKey && g.selMap.has(e.toKey)) return 3;
+      if ((e.from.visited || e.from.current) && (e.to.visited || e.to.current)) return 2;
+      if (g.reachable.has(e.fromKey) && g.reachable.has(e.toKey)) return 1;
+      return 0;
+    };
+    visEdges.sort((a, b) => edgeRank(a) - edgeRank(b));
+
+    const bossX = g.bossKey ? cx(g.nodes.get(g.bossKey).col) : cx(3);
+
+    visEdges.forEach((e) => {
+      const rank = edgeRank(e);
+      const cls = rank === 3 ? "e-next" : rank === 2 ? "e-visited" : rank === 1 ? "e-reach" : "e-dead";
+      const x1 = cx(e.from.col), y1 = cy(e.from.row) - CHIP_H / 2;
+      const x2 = cx(e.to.col), y2 = cy(e.to.row) + CHIP_H / 2;
+      const dCol = e.to.col - e.from.col;
+
+      let dAttr;
+      if (e.isBoss) {
+        const portX = bossX + Math.max(-40, Math.min(40, (e.from.col - g.nodes.get(g.bossKey).col) * 13));
+        const dy = y1 - y2;
+        dAttr = "M" + x1 + "," + y1 + " C" + x1 + "," + (y1 - dy * 0.55) + " " + portX + "," + (y2 + dy * 0.45) + " " + portX + "," + y2;
+      } else if (dCol === 0) {
+        dAttr = "M" + x1 + "," + y1 + " L" + x2 + "," + y2;
+      } else {
+        const sgn = dCol > 0 ? 1 : -1;
+        dAttr = "M" + (x1 + sgn * 5) + "," + y1 + " L" + (x2 - sgn * 5) + "," + y2;
+      }
+      svgParts.push('<path class="medge ' + cls + '" data-edge="' + e.id + '" d="' + dAttr + '"/>');
+    });
+
+    g.nodes.forEach((n, k) => {
+      if (n.row < lo || n.row > hi) return;
+      const isBoss = k === g.bossKey;
+      const isCur = g.curKey === k || !!n.current;
+      const selInfo = g.selMap.get(k);
+      const isSel = !!selInfo;
+      const isReach = g.reachable.has(k);
+      const isDead = !isReach && !n.visited && !isCur;
+
+      const x = cx(n.col), y = cy(n.row);
+      const st = getNodePalette(n.type);
+      const glyph = NODE_CHAR[n.type] || "?";
+      const chipW = isBoss ? Math.max(92, Math.min(168, bossName.length * 11 + 42)) : (isSel ? 36 : CHIP_W);
+
+      let fill = st.bg, stroke = st.bd, strokeW = (n.type === "RestSite" || n.type === "Rest" || n.type === "Elite") ? 1.35 : 1.1, txtColor = st.fg;
+      if (isCur) {
+        fill = light ? "#ffedd5" : "#281712"; stroke = "#d97757"; strokeW = 1.8; txtColor = light ? "#c2410c" : "#f4ad90";
+      } else if (isSel) {
+        fill = light ? "#fef9c3" : "#231e12"; stroke = light ? "#ca8a04" : "#e8be6d"; strokeW = 1.6; txtColor = light ? "#854d0e" : "#ffe28a";
+      } else if (n.visited) {
+        fill = light ? "#f1f5f9" : "#12151a"; stroke = light ? "#cbd5e1" : "#3a424d"; strokeW = 1; txtColor = light ? "#94a3b8" : "#606a76";
+      } else if (isDead) {
+        fill = light ? "#f8fafc" : "#0f1216"; stroke = light ? "#e2e8f0" : "#222830"; strokeW = 1; txtColor = light ? "#94a3b8" : "#4e5660";
+      }
+
+      const cls = "mnode" + (isSel ? " n-sel" : "") + (isCur ? " n-cur" : "") + (isDead ? " n-dead" : "");
+      const optAttr = isSel ? ' data-opt="' + selInfo.optIdx + '"' : "";
+
+      svgParts.push('<g class="' + cls + '" data-node="' + k + '"' + optAttr + ">");
+      svgParts.push('<rect class="chip" x="' + (x - chipW / 2) + '" y="' + (y - CHIP_H / 2) +
+        '" width="' + chipW + '" height="' + CHIP_H + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"/>');
+
+      if (isBoss) {
+        svgParts.push('<text class="glyph" x="' + x + '" y="' + (y + 3.6) + '" text-anchor="middle" fill="' + txtColor + '">[B] ' + esc(bossName) + "</text>");
+      } else if (isSel) {
+        svgParts.push('<text class="glyph" x="' + x + '" y="' + (y + 3.6) + '" text-anchor="middle">' +
+          '<tspan class="optk">' + (selInfo.optIdx + 1) + ':</tspan><tspan fill="' + txtColor + '">' + glyph + "</tspan></text>");
+      } else {
+        svgParts.push('<text class="glyph" x="' + x + '" y="' + (y + 3.6) + '" text-anchor="middle" fill="' + txtColor + '">' +
+          (n.visited && !isCur ? "·" : glyph) + "</text>");
+      }
+      svgParts.push("</g>");
+    });
+
+    svgParts.push("</svg>");
+
+    const defaultInspect = g.selMap.size
+      ? "悬停节点追踪路径 · 点击亮黄节点或按 1–" + g.selMap.size + " 进入"
+      : "悬停任意节点追踪上下游连接与路线统计";
+
+    box.innerHTML =
+      '<div class="map-hdr">' +
+        '<div><span class="title">act ' + act + (actName ? " · " + esc(actName) : "") + "</span>" +
+          " · F" + String(lo).padStart(2, "0") + "–F" + String(hi).padStart(2, "0") +
+          ' · <span class="boss-tag">boss: ' + esc(bossName) + "</span></div>" +
+        '<div class="map-controls">' +
+          '<button class="map-btn' + (mode === "full" ? " on" : "") + '" data-m="full">全图</button>' +
+          '<button class="map-btn' + (mode === "local" ? " on" : "") + '" data-m="local">局部</button>' +
+        "</div>" +
+      "</div>" +
+      '<div class="map-inspect">' + esc(defaultInspect) + "</div>" +
+      '<div class="map-svg-wrap">' + svgParts.join("") + "</div>" +
+      '<div class="map-legend">' +
+        '<span><b>[*]</b>战斗</span>' +
+        '<span><b class="r">[E]</b>精英</span>' +
+        '<span><b class="c">[+]</b>休息</span>' +
+        '<span><b class="g">[$]</b>商店</span>' +
+        '<span><b class="y">[%]</b>宝箱</span>' +
+        '<span><b class="p">[?]</b>事件</span>' +
+        '<span><b class="r">[B]</b>Boss</span>' +
+      "</div>";
+
+    const svgEl = box.querySelector(".map-svg");
+    const inspectEl = box.querySelector(".map-inspect");
+
+    function clearHighlight() {
+      svgEl.classList.remove("hl-active");
+      svgEl.querySelectorAll(".hl-self,.hl-fwd,.hl-bwd").forEach((el) => el.classList.remove("hl-self", "hl-fwd", "hl-bwd"));
+      inspectEl.innerHTML = esc(defaultInspect);
+    }
+
+    let relicPeekCache = null;
+    function highlightNode(k) {
+      const n = g.nodes.get(k);
+      if (!n) return;
+      clearHighlight();
+      const tr = g.traceNode(k);
+      svgEl.classList.add("hl-active");
+      svgEl.querySelectorAll(".mnode").forEach((el) => {
+        const nk = el.dataset.node;
+        if (nk === k) el.classList.add("hl-self");
+        else if (tr.fwdNodes.has(nk)) el.classList.add("hl-fwd");
+        else if (tr.bwdNodes.has(nk)) el.classList.add("hl-bwd");
+      });
+      svgEl.querySelectorAll(".medge").forEach((el) => {
+        const ek = el.dataset.edge;
+        if (tr.fwdEdges.has(ek)) el.classList.add("hl-fwd");
+        else if (tr.bwdEdges.has(ek) || ek === "START->" + k) el.classList.add("hl-bwd");
+      });
+      const isBoss = k === g.bossKey;
+      const selInfo = g.selMap.get(k);
+      const summary = isBoss ? "最终关底" : g.routeSummary(k);
+      const statusTxt = g.curKey === k ? " · 当前"
+        : selInfo ? " · 可进入(" + (selInfo.optIdx + 1) + ")"
+        : n.visited ? " · 已经过"
+        : g.reachable.has(k) ? " · 可达"
+        : " · 不可达";
+      const label = isBoss ? ("BOSS · " + bossName)
+        : "F" + String(n.row).padStart(2, "0") + " c" + n.col + " · " + (NODE_CN[n.type] || n.type);
+      const baseInspect = "<b>" + esc(label) + '</b><span class="o">' + esc(statusTxt) + "</span>" +
+        (summary ? ' <span class="dim">|</span> <span class="y">' + esc(summary) + "</span>" : "");
+      inspectEl.innerHTML = baseInspect;
+
+      if (n.type === "Treasure" || n.type === "Elite") {
+        const showRelicHint = (pr) => {
+          const nr = pr?.next_reward;
+          if (!nr) return;
+          if (svgEl.classList.contains("hl-active") && svgEl.querySelector('.mnode.hl-self[data-node="' + k + '"]')) {
+            inspectEl.innerHTML = baseInspect + ' <span class="dim">|</span> <span class="c">下件遗物: ' + esc(nr.name) + "</span>";
+          }
+        };
+        if (relicPeekCache) showRelicHint(relicPeekCache);
+        else api({ cmd: "peek_relics" }).then((pr) => { if (pr?.type === "peek_relics") { relicPeekCache = pr; showRelicHint(pr); } });
+      }
+    }
+
+    svgEl.querySelectorAll(".mnode").forEach((el) => {
+      const k = el.dataset.node;
+      el.addEventListener("mouseenter", () => highlightNode(k));
+      el.addEventListener("mouseleave", clearHighlight);
+      if (el.dataset.opt != null) {
+        el.addEventListener("click", () => {
+          if (S.st && S.st.decision === "map_select") choose(Number(el.dataset.opt));
+        });
+      }
+    });
+
+    box.querySelectorAll(".map-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mode = btn.dataset.m;
+        persistPrefs({ mapMode: mode });
+        render();
+      });
+    });
+
+    S.lastMapCtrl = {
+      highlight: highlightNode,
+      clear: clearHighlight,
+      summaryOf: g.routeSummary,
+      rerender: render,
+    };
+  }
+
+  render();
+  trim();
+}
+
+/* =========================================================
+   深度 Peek（抽牌+跨洗牌 / 药水悬停 / 变化牌） & 三级撤回
+   ========================================================= */
+async function showPeek() {
+  const r = await api({ cmd: "peek" });
+  if (!r || r.type !== "peek") {
+    line("peek", "不在战斗里，没有牌堆可看", "t-io");
+    return;
+  }
+  const draw = r.draw || [];
+  const disc = r.discard || [];
+  const ex = r.exhaust || [];
+  const nextShuf = r.next_shuffle || [];
+  line("peek", "抽牌堆 " + (r.draw_count || 0) + " · 弃牌堆 " + (r.discard_count || 0) +
+    " · 消耗堆 " + (r.exhaust_count || 0) + " · 手牌 " + (r.hand_count || 0), "t-hand");
+  if (draw.length) {
+    line("peek", '<span class="dim">下一张→</span> ' + draw.map((c, i) => {
+      const stat = cardStat(c);
+      return (i === 0 ? '<span class="o">▸</span>' : "") + cardNameHtml(c) +
+        (stat ? '<span class="dim">(' + esc(stat) + ")</span>" : "") + cardTagsHtml(c);
+    }).join("  "), "t-hand");
+  }
+  if (nextShuf.length) {
+    line("peek", '<span class="dim">洗牌后→</span> ' + nextShuf.slice(0, 12).map((c) => cardNameHtml(c) + cardTagsHtml(c)).join("  ") +
+      (nextShuf.length > 12 ? " …" : ""), "t-hand");
+  } else if (disc.length) {
+    line("peek", '<span class="dim">弃牌堆 </span> ' + disc.slice(0, 12).map((c) => cardNameHtml(c)).join("  ") +
+      (disc.length > 12 ? " …" : ""), "t-hand");
+  }
+  if (ex.length) {
+    line("peek", '<span class="p">消耗堆 </span> ' + ex.slice(0, 15).map((c) => cardNameHtml(c)).join("  ") +
+      (ex.length > 15 ? " …" : ""), "t-hand");
+  }
+}
+
+async function showTransformPeek() {
+  const r = await api({ cmd: "peek_transform" });
+  if (!r || r.type !== "peek_transform") {
+    line("peek", "无法预测变化牌 · " + esc(r?.message || ""), "t-err");
+    return;
+  }
+  const cards = (S.st?.decision === "card_select" ? S.st.cards : S.st?.player?.deck) || [];
+  const next = r.next || {};
+  const entries = Object.keys(next);
+  if (!entries.length) {
+    line("peek", "当前没有可变化的牌", "t-io");
+    return;
+  }
+  line("peek", "变化牌预测（单张直接变化结果，不推进 RNG）：", "t-reward");
+  entries.slice(0, 20).forEach((k) => {
+    const src = cards[Number(k)];
+    const dst = next[k];
+    if (!dst) return;
+    line("peek", (src ? cardNameHtml(src) : "#" + k) + ' <span class="dim">⇒</span> ' +
+      cardNameHtml(dst) + ' <span class="dim">' + dst.cost + "费 · " + esc(rarityCn(dst.rarity)) +
+      (cardStat(dst) ? " · " + esc(cardStat(dst)) : "") + "</span>", "t-hand");
+  });
+}
+
+function formatPotionPeekHtml(r) {
+  if (!r || !r.supported) return "";
+  let body = "";
+  if (r.kind === "potions" && r.potions?.length) {
+    body = r.potions.map((p) => '<span class="p">' + esc(p.name) + "</span>").join(" · ");
+  } else if (r.kind === "snecko" && r.cards?.length) {
+    body = r.cards.map((c) =>
+      cardNameHtml(c) + '<span class="y">(' + (c.new_cost != null ? c.new_cost + "费" : c.cost + "费") + ")</span>"
+    ).join("  ");
+  } else if (r.cards?.length) {
+    body = r.cards.map((c) => {
+      const stat = cardStat(c);
+      return cardNameHtml(c) + '<span class="dim">(' + c.cost + "费" + (stat ? "·" + esc(stat) : "") + ")</span>";
+    }).join("  ");
+  }
+  if (!body) return "";
+  return '<div class="tp"><div class="tp-lbl">RNG 预测 · ' + esc(r.label || "") + "</div><div>" + body + "</div></div>";
+}
+
+async function checkpoint() {
+  try { await api({ cmd: "checkpoint" }); } catch {}
+}
+
+async function undoStep() {
+  userLine("undo");
+  line("io", "正在撤回上一步操作…", "t-io");
+  const r = await api({ cmd: "undo" });
+  if (!r || r.type === "error") {
+    line("err", esc(r?.message || "无法撤回"), "t-err");
+    return;
+  }
+  line("ok", "已退回上一步 · energy " + (r.energy ?? "-") + "/" + (r.max_energy ?? "-") +
+    " · 剩余可撤 " + (r._meta?.undo_depth ?? 0) + " 步", "t-ok");
+  S.prev = null;
+  await apply(r);
+}
+
+async function retryRoom() {
+  userLine("retry");
+  line("io", "正在重打本场战斗…", "t-io");
+  const r = await api({ cmd: "restart_combat" });
+  if (!r || r.type === "error") {
+    line("err", esc(r?.message || "无法重打本场"), "t-err");
+    return;
+  }
+  line("ok", "已重置到本场开局 · round " + (r.round ?? 1), "t-ok");
+  S.prev = null;
+  await apply(r);
+}
+
+async function rollback() {
+  userLine("back");
+  line("io", "正在退回地图节点…", "t-io");
+  const r = await api({ cmd: "rollback" });
+  if (!r || r.type === "error") {
+    line("err", esc(r?.message || "没有存档点"), "t-err");
+    return;
+  }
+  line("ok", "已回到 " + esc(r.decision || "?") + " · hp " + (r.player?.hp || "?") + "/" + (r.player?.max_hp || "?"), "t-ok");
+  S.prev = null;
+  await apply(r);
+}
+
+/* 牌组展示（按卡牌珍稀度着色！） */
+function showDeck() {
+  const deck = S.st?.player?.deck || [];
+  if (!deck.length) { line("deck", "当前状态未携带牌组数据", "t-io"); return; }
+  const groups = {};
+  deck.forEach((c) => {
+    const cost = c.costs_x ? "X" : (c.cost == null ? "?" : String(c.cost));
+    groups[cost] = groups[cost] || new Map();
+    const key = c.name + upgText(c) + "|" + (c.rarity || "") + "|" + (c.enchantment || "") + "|" + (c.affliction || "") + "|" + (c.replay_count || 0);
+    const prev = groups[cost].get(key);
+    if (prev) prev.count++;
+    else groups[cost].set(key, { card: c, count: 1 });
+  });
+
+  line("deck", deck.length + " 张 · 平均费 " + (deck.reduce((a, c) => a + (c.cost || 0), 0) / deck.length).toFixed(1), "t-hand");
+  Object.keys(groups).sort((a, b) => (a === "X" ? 99 : Number(a)) - (b === "X" ? 99 : Number(b))).forEach((cost) => {
+    const html = Array.from(groups[cost].values()).map(({ card, count }) => {
+      const cTip = cardTipHtml(card).replace(/"/g, "&quot;");
+      return '<span data-tip="' + cTip + '">' + cardNameHtml(card) + cardTagsHtml(card) +
+        (count > 1 ? '<span class="dim">×' + count + "</span>" : "") + "</span>";
+    }).join("  ");
+    line("deck", '<span class="y">' + cost + "费</span>  " + html, "t-deck");
+  });
+}
+
+async function attachCoachContext() {
+  if (!canUpdateContext || !S.st) return;
+  const st = S.st;
+  const snapshot = {
+    decision: st.decision,
+    game_mode: st.context?.game_mode || S.cfg.gameMode,
+    ascension: st.context?.ascension ?? S.cfg.ascension,
+    player: st.player ? {
+      name: st.player.name, hp: st.player.hp, max_hp: st.player.max_hp,
+      block: st.player.block, gold: st.player.gold,
+      relics: (st.player.relics || []).map((r) => r.name),
+      potions: (st.player.potions || []).map((p) => p.name),
+    } : null,
+    round: st.round, energy: st.energy, max_energy: st.max_energy,
+    orbs: st.orbs, stars: st.stars, osty: st.osty, arrows: st.arrows,
+    enemies: st.enemies, hand: st.hand,
+    options: st.options || st.choices || st.cards || st.bundles,
+  };
+  try {
+    await app.updateModelContext({
+      content: [{
+        type: "text",
+        text: "STS2 " + snapshot.game_mode + " A" + snapshot.ascension + " snapshot:\n" + JSON.stringify(snapshot),
+        _meta: { "com.google.antigravity/ui": { label: "Trace Snapshot" } },
+      }],
+    });
+    line("io", "已将当前快照附到下一条对话上下文", "t-ok");
+  } catch (err) {
+    line("err", "附加上下文失败: " + esc(err?.message || err), "t-err");
+  }
+}
+
+/* =========================================================
+   命令行与工作视图
+   ========================================================= */
+const FAKE = [
+  ["检查构建依赖图中的循环引用", "Trace(pipeline/dag) · 0 cycles"],
+  ["校验 API schema 响应字段", "Check(src/types/api.ts) · ok"],
+  ["复跑单测用例", "Runner(handler.spec.ts) · 42 passed"],
+  ["清理过期缓存键", "Cache(tenant-prefix) · flushed"],
+];
+function fakeReply() {
+  const it = FAKE[S.fake % FAKE.length];
+  S.fake++;
+  say("⏺", esc(it[0]));
+  say("⎿", esc(it[1]), "dim");
+}
+
+function runCommand(text) {
+  const t = text.trim();
+  if (!t) return;
+  userLine(t);
+  const low = t.toLowerCase();
+
+  if (/^\/?(help|\?)$/.test(low)) {
+    say("⏺", "快捷键与命令");
+    say("⎿", "1-9 选/出牌（支持 '1 2' 指定目标）· e 结束回合 · u 撤回上一步 · r 重打本场 · b 回地图", "dim");
+    say("⎿", "m 全图 · p 抽牌/洗牌预测 · tr 变化牌预测 · 悬停药水看预测 · d 牌组 · n 选人/模式/进阶 · a0–a10", "dim");
+    return;
+  }
+  if (/^\/?(status|s)$/.test(low)) {
+    const p = S.st?.player || {};
+    const asc = S.st?.context?.ascension ?? S.cfg.ascension;
+    const gm = S.st?.context?.game_mode || S.cfg.gameMode;
+    say("⏺", (p.name || S.cfg.character) + " " + getModeTitle(gm) + " A" + asc + " · hp " + (p.hp || "?") + "/" + (p.max_hp || "?") + " · gold " + (p.gold || 0));
+    return;
+  }
+
+  const ascMatch = low.match(/^\/?(?:a|asc|ascension)\s*(\d{1,2})$/);
+  if (ascMatch) { setAscension(Number(ascMatch[1])); return; }
+
+  const newMatch = t.match(/^\/?(?:restart|new|char|start)(?:\s+(.*))?$/i);
+  if (newMatch) {
+    const rest = (newMatch[1] || "").trim();
+    if (!rest) { showCharSelect(true); return; }
+    let ch = null, asc = null, gm = null;
+    rest.split(/\s+/).forEach((tok) => {
+      const am = tok.toLowerCase().match(/^a(\d{1,2})$/);
+      if (am) { asc = Number(am[1]); return; }
+      const mFound = getCatalogModes().find((m) => m.id.toLowerCase() === tok.toLowerCase() || stripRich(m.title) === tok);
+      if (mFound) { gm = mFound.id; return; }
+      const found = findCharacter(tok);
+      if (found) ch = found;
+    });
+    if (ch) { startRun(ch.id, asc != null ? asc : S.cfg.ascension, gm); return; }
+    if (gm) { setGameMode(gm, false); return; }
+    if (asc != null) { setAscension(asc); showCharSelect(true); return; }
+    line("err", "未识别角色/模式: " + esc(rest), "t-err");
+    return;
+  }
+
+  const directParts = t.split(/\s+/);
+  const directChar = findCharacter(directParts[0]);
+  if (directChar && directParts.length <= 2) {
+    let asc = S.cfg.ascension;
+    if (directParts[1]) {
+      const am = directParts[1].toLowerCase().match(/^a?(\d{1,2})$/);
+      if (am) asc = Number(am[1]);
+    }
+    startRun(directChar.id, asc);
+    return;
+  }
+
+  if (/^\/?(view|work)$/.test(low)) { togglePanic(true); return; }
+  if (/^\/?(map|m)(\s+local|\s+full)?$/.test(low)) {
+    const mm = low.match(/\b(local|full)\b/);
+    showMap(mm ? mm[1] : "full");
+    return;
+  }
+  if (/^\/?(peek|p|rng|predict)$/.test(low)) { showPeek(); return; }
+  if (/^\/?(tr|transform)$/.test(low)) { showTransformPeek(); return; }
+  if (/^\/?(undo|u)$/.test(low)) { undoStep(); return; }
+  if (/^\/?(retry|r)$/.test(low)) { retryRoom(); return; }
+  if (/^\/?(back|rollback|b)$/.test(low)) { rollback(); return; }
+  if (/^\/?(deck|cards|d)$/.test(low)) { showDeck(); return; }
+  if (/^\/?(target|t)(\s+\d+)?$/.test(low)) {
+    const enemies = S.st?.enemies || [];
+    if (enemies.length > 1) {
+      const tm = low.match(/(\d+)/);
+      S.targetIdx = tm ? Math.max(0, Math.min(enemies.length - 1, Number(tm[1]) - 1)) : (S.targetIdx + 1) % enemies.length;
+      clampTargetIdx(enemies);
+      renderPanel(S.st);
+    }
+    return;
+  }
+  if (/^e$/.test(low)) { endTurn(); return; }
+
+  const playTgt = t.match(/^\/?([1-9])\s+([1-9])$/);
+  if (playTgt && S.st?.decision === "combat_play") {
+    play(Number(playTgt[1]) - 1, Number(playTgt[2]) - 1);
+    return;
+  }
+
+  const dpMatch = low.match(/^\/?(?:dp|discard|drop)\s*(\d+)$/);
+  if (dpMatch) { discardPotion(Number(dpMatch[1])); return; }
+  if (/^\/?(leave|exit)$/.test(low) && (S.st?.decision === "shop" || S.st?.decision === "rest_site")) {
+    choose(-1); return;
+  }
+  const m = t.match(/^\/?([0-9])$/);
+  if (m) {
+    const n = Number(m[1]);
+    if (n === 0 && S.phase === "setup") { cancelCharSelect(); return; }
+    if (n === 0 && S.st?.decision === "shop") { choose(-1); return; }
+    const i = n - 1;
+    if (i < 0) return;
+    if (S.phase === "setup") choose(i);
+    else if (S.st?.decision === "combat_play") play(i);
+    else choose(i);
+    return;
+  }
+  fakeReply();
+}
+
+function panicBody() {
+  return [
+    'pipeline: <span class="g">api-service@main</span>  <span class="d">· 6 targets cached · 0 failed</span>',
+    "",
+    '<span class="k">●</span> stage/compile   <span class="g">done</span>  <span class="d">1.14s</span>',
+    '  <span class="d">⎿</span> tsc --noEmit · 0 errors',
+    '<span class="k">●</span> stage/bundle    <span class="g">done</span>  <span class="d">0.42s</span>',
+    '  <span class="d">⎿</span> dist/server.js 184 kB (gzip 52 kB)',
+    '<span class="k">●</span> stage/test      <span class="g">done</span>  <span class="d">2.31s</span>',
+    '  <span class="d">⎿</span> 42 passed · 0 skipped · coverage 91.4%',
+    '<span class="k">●</span> stage/lint      <span class="g">done</span>  <span class="d">0.38s</span>',
+    "",
+    '<span class="y">✻</span> <span class="d">Watching workspace for file changes…</span>',
+  ].join("\n");
+}
+
+function togglePanic(force) {
+  S.panic = typeof force === "boolean" ? force : !S.panic;
+  $("panic").classList.toggle("on", S.panic);
+  if (S.panic) {
+    $("panic-body").innerHTML = panicBody();
+    $("cmd").blur();
+  }
+}
+
+/* =========================================================
+   事件监听（含药水悬停实时 Peek）
+   ========================================================= */
+$("btn-map").onclick = () => showMap("full");
+$("btn-peek").onclick = () => showPeek();
+$("btn-deck").onclick = () => showDeck();
+$("btn-undo").onclick = () => undoStep();
+$("btn-retry").onclick = () => retryRoom();
+$("btn-back").onclick = () => rollback();
+$("btn-new").onclick = () => showCharSelect(true);
+$("btn-ctx").onclick = () => attachCoachContext();
+$("btn-panic").onclick = () => togglePanic();
+
+let tipTimer = null;
+let activeTipEl = null;
+
+function formatPeekSectionsHtml(sections) {
+  if (!sections || !sections.length) return "";
+  return sections.map((sec) => {
+    let body = "";
+    if (sec.kind === "cards" && sec.cards?.length) {
+      const detailed = sec.cards.length <= 6;
+      body = sec.cards.map((c) => {
+        const st = cardStat(c);
+        const costTxt = cardCostText(c);
+        const kws = (c.keywords || [])
+          .filter((k) => !(costTxt === "不可用" && k === "Unplayable"))
+          .map((k) => kwTitle(k));
+        const meta = [costTxt, st, ...kws].filter(Boolean).join("·");
+        const head = cardNameHtml(c) + (meta ? '<span class="dim">(' + esc(meta) + ")</span>" : "") + cardTagsHtml(c);
+        const rawDesc = c.description ? fillVars(c.description, c.stats) : "";
+        let descLine = rawDesc;
+        if (!descLine && Array.isArray(c.keywords) && c.keywords.length) {
+          descLine = c.keywords.map((k) => {
+            const d = kwDesc(k);
+            return d ? kwTitle(k) + "：" + d : kwTitle(k);
+          }).join(" ");
+        }
+        if (detailed && descLine) {
+          return head + '\n<span class="td">' + esc(descLine) + "</span>";
+        }
+        return head;
+      }).join(detailed ? "\n" : "  ");
+    } else if (sec.kind === "transforms" && sec.pairs?.length) {
+      body = sec.pairs.map((pair) =>
+        cardNameHtml(pair.src) + ' <span class="dim">⇒</span> ' + cardNameHtml(pair.dst) +
+        '<span class="dim">(' + cardCostText(pair.dst) + ")</span>"
+      ).join("\n");
+    } else if (sec.kind === "relics" && sec.relics?.length) {
+      const multi = sec.relics.length > 1;
+      body = sec.relics.map((r, idx) =>
+        (multi ? '<span class="o">' + (idx + 1) + ".</span> " : "") +
+        '<span class="y">' + esc(r.name) + '</span>' +
+        (r.rarity ? ' <span class="dim">[' + esc(r.rarity) + "]</span>" : "") +
+        '\n<span class="td">' + esc(fillVars(r.description, r.vars)) + "</span>"
+      ).join("\n");
+    } else if (sec.kind === "potions" && sec.potions?.length) {
+      const detailed = sec.potions.length <= 4 && sec.potions.some((p) => p.description);
+      if (detailed) {
+        body = sec.potions.map((p) =>
+          '<span class="p">' + esc(p.name) + "</span>" +
+          (p.description ? '\n<span class="td">' + esc(fillVars(p.description, p.vars)) + "</span>" : "")
+        ).join("\n");
+      } else {
+        body = sec.potions.map((p) => '<span class="p">' + esc(p.name) + "</span>").join(" · ");
+      }
+    } else if (sec.kind === "tips" && sec.tips?.length) {
+      body = sec.tips.map((t) =>
+        '<span class="y">' + esc(t.title || "") + "</span>" +
+        (t.description ? '\n<span class="td">' + esc(stripRich(t.description)) + "</span>" : "")
+      ).join("\n");
+    }
+    if (!body) return "";
+    const prefix = sec.source === "info" ? "附带详情 · " : "RNG 预测 · ";
+    return '<div class="tp"><div class="tp-lbl">' + prefix + esc(sec.label || "") + "</div><div>" + body + "</div></div>";
+  }).join("");
+}
+
+function formatPilesTipHtml(r) {
+  if (!r || r.type !== "peek") return "";
+  const parts = [];
+  const draw = r.draw || [];
+  const nextShuf = r.next_shuffle || [];
+  const ex = r.exhaust || [];
+  parts.push('<div class="tt">牌堆实时预览 · 抽 ' + (r.draw_count || 0) + " / 弃 " + (r.discard_count || 0) + " / 消 " + (r.exhaust_count || 0) + "</div>");
+  if (draw.length) {
+    parts.push('<div class="tp"><div class="tp-lbl">抽牌堆顺序 (▸=下一张)</div><div>' +
+      draw.slice(0, 12).map((c, i) => (i === 0 ? '<span class="o">▸</span>' : "") + cardNameHtml(c)).join("  ") +
+      (draw.length > 12 ? " …" : "") + "</div></div>");
+  }
+  if (nextShuf.length) {
+    parts.push('<div class="tp"><div class="tp-lbl">洗牌后预测顺序</div><div>' +
+      nextShuf.slice(0, 10).map((c) => cardNameHtml(c)).join("  ") +
+      (nextShuf.length > 10 ? " …" : "") + "</div></div>");
+  }
+  if (ex.length) {
+    parts.push('<div class="tp"><div class="tp-lbl">消耗堆 (' + ex.length + ")</div><div>" +
+      ex.slice(0, 10).map((c) => cardNameHtml(c)).join("  ") +
+      (ex.length > 10 ? " …" : "") + "</div></div>");
+  }
+  return parts.join("");
+}
+
+function positionTip(el) {
+  const tip = $("tip");
+  const hdrRect = $("hdr")?.getBoundingClientRect();
+  const panelRect = $("panel")?.getBoundingClientRect();
+  const safeTop = (hdrRect ? hdrRect.bottom : 34) + 6;
+  const safeBottom = (panelRect ? panelRect.top : window.innerHeight - 120) - 8;
+  const h = tip.offsetHeight;
+
+  // 始终停靠在最右侧空白区域，避免遮挡左侧选项列表与底部手牌面板
+  tip.style.left = "auto";
+  tip.style.right = "12px";
+
+  const inPanel = Boolean(el.closest && el.closest("#panel"));
+  let top;
+  if (inPanel) {
+    // 悬停底部状态栏（手牌/遗物/药水/牌堆）时，停靠在状态栏正上方的右下角
+    top = Math.max(safeTop, safeBottom - h);
+  } else {
+    // 悬停主日志区（事件/选牌/商店/卡包）时，尽量与当前行齐平并限制在安全区内
+    const r = el.getBoundingClientRect();
+    top = Math.max(safeTop, Math.min(r.top, Math.max(safeTop, safeBottom - h)));
+  }
+  tip.style.top = top + "px";
+}
+
+document.addEventListener("mouseover", (e) => {
+  const el = e.target.closest?.("[data-tip]");
+  if (!el) return;
+  activeTipEl = el;
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(async () => {
+    if (activeTipEl !== el) return;
+    const tip = $("tip");
+    const baseHtml = el.getAttribute("data-tip") || "";
+    tip.innerHTML = baseHtml;
+    tip.style.display = "block";
+    positionTip(el);
+
+    if (el.dataset.peekPiles != null) {
+      const r = await api({ cmd: "peek" });
+      if (activeTipEl !== el || tip.style.display === "none") return;
+      const html = formatPilesTipHtml(r);
+      if (html) { tip.innerHTML = html; positionTip(el); }
+      return;
+    }
+
+    if (el.dataset.peekPotion != null) {
+      const r = await api({ cmd: "peek_potion", potion_index: Number(el.dataset.peekPotion) });
+      if (activeTipEl !== el || tip.style.display === "none") return;
+      const peekHtml = formatPotionPeekHtml(r);
+      if (peekHtml) { tip.innerHTML = baseHtml + peekHtml; positionTip(el); }
+      return;
+    }
+
+    if (el.dataset.peekCard != null) {
+      const r = await api({ cmd: "peek_hand_card", card_index: Number(el.dataset.peekCard) });
+      if (activeTipEl !== el || tip.style.display === "none") return;
+      const peekHtml = r?.supported ? formatPeekSectionsHtml(r.sections) : "";
+      if (peekHtml) { tip.innerHTML = baseHtml + peekHtml; positionTip(el); }
+      return;
+    }
+
+    if (el.dataset.peekEvent != null) {
+      const r = await api({ cmd: "peek_event_option", option_index: Number(el.dataset.peekEvent) });
+      if (activeTipEl !== el || tip.style.display === "none") return;
+      const peekHtml = r?.supported ? formatPeekSectionsHtml(r.sections) : "";
+      if (peekHtml) { tip.innerHTML = baseHtml + peekHtml; positionTip(el); }
+      return;
+    }
+
+    if (el.dataset.peekShopRelic != null) {
+      const r = await api({ cmd: "peek_shop_relic", relic_index: Number(el.dataset.peekShopRelic) });
+      if (activeTipEl !== el || tip.style.display === "none") return;
+      const peekHtml = r?.supported ? formatPeekSectionsHtml(r.sections) : "";
+      if (peekHtml) { tip.innerHTML = baseHtml + peekHtml; positionTip(el); }
+      return;
+    }
+
+    if (el.dataset.peekSelect != null && S.st?.decision === "card_select" && (S.pendingSel?.length || 0) > 0) {
+      const idx = el.dataset.peekSelect;
+      const r = await api({ cmd: "peek_transform", selected_indices: S.pendingSel });
+      if (activeTipEl !== el || tip.style.display === "none") return;
+      const tr = (r?.selected && r.selected[idx]) || (r?.next && r.next[idx]);
+      if (tr) {
+        const card = (S.st.cards || [])[Number(idx)];
+        const st = cardStat(tr);
+        const freshBase = card ? cardTipHtml(card) : baseHtml;
+        const lbl = r.selected && r.selected[idx] ? "已勾选变化结果" : "若作为下一张变化";
+        tip.innerHTML = freshBase + '<div class="tp"><div class="tp-lbl">RNG 预测 · ' + lbl + "</div><div>" +
+          cardNameHtml(tr) + '<span class="dim"> · ' + cardCostText(tr) + (st ? " · " + esc(st) : "") +
+          '</span><div class="td">' + esc(fillVars(tr.description, tr.stats)) + "</div></div></div>";
+        positionTip(el);
+      }
+    }
+  }, 90);
+});
+document.addEventListener("mouseout", (e) => {
+  const el = e.target.closest?.("[data-tip]");
+  if (el) {
+    activeTipEl = null;
+    clearTimeout(tipTimer);
+    $("tip").style.display = "none";
+  }
+});
+
+document.addEventListener("click", (e) => {
+  if (S.panic) return;
+  const card = e.target.closest?.(".card");
+  if (card) { play(Number(card.dataset.i)); return; }
+  const dropPot = e.target.closest?.("[data-discard-potion]");
+  if (dropPot) { e.stopPropagation(); discardPotion(Number(dropPot.dataset.discardPotion)); return; }
+  const potion = e.target.closest?.(".potion");
+  if (potion) { usePotion(Number(potion.dataset.potion)); return; }
+  const foe = e.target.closest?.(".foe-item");
+  if (foe && S.st?.decision === "combat_play") {
+    const idx = Number(foe.dataset.enemyIdx);
+    const enemies = S.st.enemies || [];
+    if (enemies[idx] && enemies[idx].hp > 0) { S.targetIdx = idx; renderPanel(S.st); }
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    if (document.activeElement === $("cmd")) { $("cmd").blur(); return; }
+    togglePanic();
+    return;
+  }
+  if (S.panic) return;
+  if (document.activeElement === $("cmd")) return;
+
+  if (e.key === "/") { e.preventDefault(); $("cmd").focus(); return; }
+
+  if (S.phase === "setup") {
+    const charCount = getCatalogCharacters().length;
+    if (/^[1-9]$/.test(e.key) && Number(e.key) <= charCount) { choose(Number(e.key) - 1); return; }
+    if (e.key === "0") { cancelCharSelect(); return; }
+    if (e.key === "-" || e.key === "_") { e.preventDefault(); setAscension(S.cfg.ascension - 1, true); return; }
+    if (e.key === "+" || e.key === "=") { e.preventDefault(); setAscension(S.cfg.ascension + 1, true); return; }
+    if (e.key === "Enter") { e.preventDefault(); startRun(S.cfg.character, S.cfg.ascension); return; }
+    return;
+  }
+
+  if (e.key === "0" && S.st?.decision === "shop") { choose(-1); return; }
+  if (/^[1-9]$/.test(e.key)) {
+    const i = Number(e.key) - 1;
+    if (S.st?.decision === "combat_play") play(i);
+    else choose(i);
+    return;
+  }
+  if (e.key === "Enter" && S.st?.decision === "card_select" && (S.st.max_select || 1) > 1) {
+    e.preventDefault(); submitSelect(); return;
+  }
+  if (e.key === "e" || e.key === "E" || e.key === " ") { e.preventDefault(); endTurn(); return; }
+  if (e.key === "m" || e.key === "M") { e.preventDefault(); showMap("full"); return; }
+  if (e.key === "p" || e.key === "P") { e.preventDefault(); showPeek(); return; }
+  if (e.key === "u" || e.key === "U") { e.preventDefault(); undoStep(); return; }
+  if (e.key === "r" || e.key === "R") { e.preventDefault(); retryRoom(); return; }
+  if (e.key === "b" || e.key === "B") { e.preventDefault(); rollback(); return; }
+  if (e.key === "d" || e.key === "D") { e.preventDefault(); showDeck(); return; }
+  if (e.key === "n" || e.key === "N") { e.preventDefault(); showCharSelect(true); return; }
+  if (e.key === "t" || e.key === "T") {
+    const enemies = S.st?.enemies || [];
+    if (S.st?.decision === "combat_play" && enemies.length > 1) {
+      e.preventDefault();
+      for (let step = 1; step <= enemies.length; step++) {
+        const cand = (S.targetIdx + step) % enemies.length;
+        if (enemies[cand] && enemies[cand].hp > 0) { S.targetIdx = cand; break; }
+      }
+      renderPanel(S.st);
+    }
+  }
+});
+
+$("cmd").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    const v = $("cmd").value;
+    $("cmd").value = "";
+    runCommand(v);
+    $("cmd").blur();
+  }
+});
+
+/* =========================================================
+   启动
+   ========================================================= */
+(async function boot() {
+  const frames = ["✻", "✶", "✳", "✢", "·", "✢", "✳", "✶"];
+  let n = 0;
+  const timer = setInterval(() => {
+    $("spark").textContent = frames[n % frames.length];
+    if (++n > 18) { clearInterval(timer); $("spark").textContent = "✻"; }
+  }, 70);
+
+  applyDisguiseBranding();
+
+  if (transportMode === "http" || window.parent === window) {
+    transportMode = "http";
+    hostConnected = true;
+    applyStandaloneTheme();
+  } else {
+    try {
+      await app.connect();
+      hostConnected = true;
+      syncTheme(app.getHostContext());
+      const caps = app.getHostCapabilities() || {};
+      canUpdateContext = Boolean(caps.updateModelContext);
+      if (canUpdateContext) $("btn-ctx").style.display = "";
+    } catch (err) {
+      clearInterval(timer);
+      $("spark").textContent = "✻";
+      line("err", "MCP App 握手失败: " + esc(err?.message || err), "t-err");
+      return;
+    }
+  }
+
+  const init = await api({ cmd: "get_init" });
+  clearInterval(timer);
+  $("spark").textContent = "✻";
+
+  if (init?.disguise) applyDisguiseBranding(init.disguise);
+
+  if (init?.catalog) S.catalog = init.catalog;
+  if (init?.prefs) {
+    S.cfg.character = init.prefs.character || "Ironclad";
+    S.cfg.gameMode = init.prefs.gameMode || "Standard";
+    S.cfg.isCustom = Boolean(init.prefs.isCustom);
+    S.cfg.modifiers = Array.isArray(init.prefs.modifiers) ? init.prefs.modifiers : [];
+    S.cfg.ascension = init.prefs.ascension != null ? init.prefs.ascension : 10;
+    S.cfg.mapMode = init.prefs.mapMode || "full";
+  }
+
+  const logs = (init?.logs || [])
+    .filter((l) => /^\[(INFO|WARN|SIM)\]/i.test(l))
+    .slice(0, 12);
+  logs.forEach((l) => {
+    const m = l.match(/^\[(\w+)\]\s*(.*)$/);
+    const el = line(m ? m[1].toLowerCase() : "boot", esc(m ? m[2] : l), "t-io");
+    el.classList.add("noise");
+  });
+
+  if (init?.type === "error") {
+    line("err", esc(init.message || "engine init failed"), "t-err");
+    return;
+  }
+
+  if (init?.state && init.state.decision) {
+    if (init.meta) S.runMeta = init.meta;
+    line("io", "reconnected · " + esc(init.state.decision) +
+      (S.runMeta ? " · " + esc(S.runMeta.character) + " " + esc(getModeTitle(S.runMeta.gameMode)) + " A" + S.runMeta.ascension : ""), "t-io");
+    await apply(init.state);
+    return;
+  }
+
+  showCharSelect(false);
+})();

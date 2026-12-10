@@ -1,0 +1,7 @@
+{
+  "name": "build-trace",
+  "version": "0.2.0",
+  "description": "Interactive Build Trace pipeline DAG and stage runtime inspector.",
+  "logo": "assets/logo.svg",
+  "mcpServers": "./mcp_config.json"
+}

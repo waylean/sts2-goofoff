@@ -1,0 +1,87 @@
+{
+  "project": "sts2-goofoff",
+  "title": "在 AI Coding Agent 侧边栏里打正版《杀戮尖塔 2》—— 0 Token · 悬停透视 · 老板键",
+  "resolution": "1280x720",
+  "fps": 30,
+  "total_duration_sec": 75,
+  "bgm_style": "Lo-fi typing intro (0-8s) -> upbeat tech synthwave (8-50s) -> record scratch + calm office ambience (50-60s) -> energetic outro (60-75s)",
+  "scenes": [
+    {
+      "id": "scene_01_hook",
+      "start_sec": 0,
+      "end_sec": 10,
+      "asset": "01_setup_fool_a10_dark.png",
+      "motion": "slow_zoom_in_to_fool_row",
+      "headline": "Build Trace · 还是《杀戮尖塔 2》？",
+      "narration_zh": "别人在 AI 编程工具里看 Build Trace 编译日志，而我在侧边栏里，选好「愚者」进阶 10，直接开了一局正版《杀戮尖塔 2》。",
+      "narration_en": "While everyone checks build logs in their AI IDE, I'm launching real Slay the Spire 2 at Ascension 10 right inside the Build Trace sidebar.",
+      "transition_out": "quick_cut"
+    },
+    {
+      "id": "scene_02_neows_bones_peek",
+      "start_sec": 10,
+      "end_sec": 24,
+      "asset": "02_neows_bones_peek_dark.png",
+      "motion": "pan_right_highlight_tooltip",
+      "headline": "零输入悬停透视 · 100% 精准命中",
+      "narration_zh": "内置无副作用 RNG 克隆预测：鼠标悬停「涅奥骨骰」，还没点击，最右侧就直接列出即将随出的 2 件涅奥遗物、紫色诅咒「笨拙」词条，连附魔「华彩」都一并展开。",
+      "narration_en": "Hover Neow's Bones and the right-docked inspector previews the exact 2 relics, purple Curse details, and Glam enchantment with zero side effects.",
+      "transition_out": "slide_left"
+    },
+    {
+      "id": "scene_03_svg_map",
+      "start_sec": 24,
+      "end_sec": 36,
+      "asset": "03_svg_map_route_dark.png",
+      "motion": "tilt_up_map_to_boss",
+      "headline": "终端风 SVG 拓扑地图 · 悬停自动算路",
+      "narration_zh": "彻底重构的 SVG 爬塔拓扑图：亮青色加号一眼锁定火堆，鼠标滑过任意节点自动高亮直通 Boss 的路线，顺手帮你算好最多几精英、几火堆、几商店。",
+      "narration_en": "An interactive terminal-styled SVG topology map highlights full reachable routes up to the Boss with DP route stats on hover.",
+      "transition_out": "crossfade"
+    },
+    {
+      "id": "scene_04_combat_undo",
+      "start_sec": 36,
+      "end_sec": 49,
+      "asset": "04_combat_hand_peek_dark.png",
+      "motion": "zoom_to_hand_and_right_peek",
+      "headline": "白蓝金紫卡色 · 牌堆透视 · u 键逐张撤回",
+      "narration_zh": "战斗中白蓝金紫珍稀度分明，悬停牌堆和药水直接看抽牌顺序；手滑打错牌？按一下 u 键，通过确定性重放直接退回上一张牌，告别难 SL。",
+      "narration_en": "Rarity-colored cards, live draw and shuffle pile peek, and press 'u' anytime for deterministic step-by-step card undo.",
+      "transition_out": "hard_cut_flash"
+    },
+    {
+      "id": "scene_05_boss_key",
+      "start_sec": 49,
+      "end_sec": 58,
+      "asset": "05_boss_key_esc_dark.png",
+      "motion": "snap_in_steady",
+      "headline": "老板路过？按 Esc 0.1 秒切回工作",
+      "narration_zh": "老板突然走过来？轻按 Esc，0.1 秒整块面板秒变正经 CI/CD 编译日志：42 个单元测试全绿通过，覆盖率 91.4%，稳如老狗。",
+      "narration_en": "Boss walking by? Hit Escape — in 100ms it turns into a clean passing CI/CD build pipeline with 42 green tests.",
+      "transition_out": "slide_up"
+    },
+    {
+      "id": "scene_06_multi_agent_tui",
+      "start_sec": 58,
+      "end_sec": 66,
+      "asset": "06_tui_terminal.svg",
+      "motion": "gentle_zoom_in",
+      "headline": "适配全 Agent · 伪装名称任你自定义",
+      "narration_zh": "不止 Antigravity，项目还自带纯终端 TUI 和独立 Webview，Claude Code、Codex、Cursor、DSH 全都能用，插件名字还能随心改成 CI Monitor 或 Log Stream。",
+      "narration_en": "Works across Antigravity, Claude Code, Codex, Cursor, and DSH with a pure-terminal TUI and customizable disguise names.",
+      "transition_out": "crossfade"
+    },
+    {
+      "id": "scene_07_architecture_outro",
+      "start_sec": 66,
+      "end_sec": 75,
+      "asset": "08_architecture.svg",
+      "motion": "slow_zoom_out_overview",
+      "headline": "开源仓库：sts2-goofoff（0 Token · 0 版权资源）",
+      "narration_zh": "纯转换器架构，不分发任何游戏本体文件，配合本机 Steam 正版一键编译运行，全程 0 Token 消耗。仓库 sts2-goofoff 现已开源，欢迎 Star 一起快乐摸鱼！",
+      "narration_en": "Pure converter architecture with zero copyrighted assets and zero LLM tokens. Star sts2-goofoff on GitHub!",
+      "transition_out": "fade_to_black"
+    }
+  ]
+}

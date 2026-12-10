@@ -1,0 +1,24 @@
+# Build artifacts & dependencies
+node_modules/
+engine/**/bin/
+engine/**/obj/
+mcp-app/ui/
+web/dist/
+*.log
+.DS_Store
+
+# Copyrighted game binaries & extracted assets (NEVER commit!)
+engine/lib/
+engine/localization_eng/
+engine/localization_zhs/
+*.dll
+*.pdb
+*.pck
+
+# User runtime data & local plugin state
+data/
+.sts2-goofoff/
+prefs.json
+checkpoint.json
+continue.save
+disguise.local.json

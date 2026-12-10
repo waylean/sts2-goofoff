@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" font-family="'SF Mono', Menlo, Monaco, 'Cascadia Code', Consolas, monospace">
+  <rect width="1280" height="720" fill="#0b0d11"/>
+  <!-- macOS Terminal window chrome -->
+  <rect x="36" y="28" width="1208" height="664" rx="12" fill="#0d1016" stroke="#28303d" stroke-width="1.5"/>
+  <rect x="36" y="28" width="1208" height="36" rx="12" fill="#161b24"/>
+  <rect x="36" y="52" width="1208" height="12" fill="#161b24"/>
+  <circle cx="60" cy="46" r="6" fill="#ff5f56"/>
+  <circle cx="80" cy="46" r="6" fill="#ffbd2e"/>
+  <circle cx="100" cy="46" r="6" fill="#27c93f"/>
+  <text x="525" y="50" fill="#8b949e" font-size="13">zsh — build-watch · Claude Code / Codex / DSH TUI</text>
+
+  <!-- TUI Top Bar -->
+  <text x="60" y="96" fill="#f0883e" font-size="15" font-weight="700">✻</text>
+  <text x="80" y="96" fill="#e6edf3" font-size="15" font-weight="700">build-watch</text>
+  <text x="195" y="96" fill="#6e7681" font-size="14">· universal terminal · 0 LLM tokens · custom --name</text>
+  <line x1="60" y1="110" x2="1220" y2="110" stroke="#252d38" stroke-width="1"/>
+
+  <!-- Vertical Split Divider -->
+  <line x1="660" y1="118" x2="660" y2="635" stroke="#252d38" stroke-width="1.2"/>
+
+  <!-- Left Pane -->
+  <text x="60" y="142" fill="#e6edf3" font-size="15" font-weight="700">Ironclad</text>
+  <text x="148" y="142" fill="#8b949e" font-size="14">Act1·F1·A10</text>
+  <text x="275" y="142" fill="#f87171" font-size="14" font-weight="600">HP 64/80</text>
+  <text x="372" y="142" fill="#facc15" font-size="14" font-weight="600">$99</text>
+  <text x="60" y="168" fill="#6e7681" font-size="14">遗物:</text>
+  <text x="112" y="168" fill="#d3ad62" font-size="14">燃烧之血</text>
+  <line x1="60" y1="184" x2="640" y2="184" stroke="#21262d" stroke-width="1"/>
+
+  <text x="60" y="216" fill="#f2c652" font-size="16" font-weight="700">涅奥 (Neow)</text>
+
+  <text x="72" y="258" fill="#8b949e" font-size="14">[1]</text>
+  <text x="108" y="258" fill="#c9d1d9" font-size="15">失物盒</text>
+  <text x="108" y="280" fill="#6e7681" font-size="13">拾起时，获得1次卡牌奖励和1瓶随机药水。</text>
+
+  <text x="72" y="324" fill="#8b949e" font-size="14">[2]</text>
+  <text x="108" y="324" fill="#c9d1d9" font-size="15">熔岩石</text>
+  <text x="108" y="346" fill="#6e7681" font-size="13">第一阶段的Boss敌人额外掉落2件遗物。</text>
+
+  <rect x="56" y="372" width="584" height="72" rx="6" fill="#161d29" stroke="#388bfd" stroke-width="1"/>
+  <text x="66" y="398" fill="#f2c652" font-size="15" font-weight="700">▸ [3] 涅奥骨骰</text>
+  <text x="108" y="422" fill="#adbac7" font-size="13">拾起时，获得2件随机涅奥遗物。将1张随机诅咒加入你的牌组。</text>
+
+  <!-- Right Pane: Live RNG Inspector -->
+  <text x="684" y="142" fill="#4ce6e0" font-size="15" font-weight="700">选项 #3 · 涅奥骨骰 (实时透视)</text>
+  <line x1="684" y1="156" x2="1220" y2="156" stroke="#21262d" stroke-width="1"/>
+
+  <text x="684" y="188" fill="#4ce6e0" font-size="14" font-weight="700">▸ RNG 预测 · 涅奥骨骰随机遗物 (2件)</text>
+  <text x="700" y="218" fill="#f2c652" font-size="14" font-weight="600">1. 橙型香盒</text>
+  <text x="802" y="218" fill="#6e7681" font-size="13">[Ancient]</text>
+  <text x="718" y="240" fill="#8b949e" font-size="13">拾起时，升级一张牌。</text>
+
+  <text x="700" y="274" fill="#f2c652" font-size="14" font-weight="600">2. 华美发束</text>
+  <text x="802" y="274" fill="#6e7681" font-size="13">[Ancient]</text>
+  <text x="718" y="296" fill="#8b949e" font-size="13">拾起时，失去所有金币。为你的第一次卡牌奖励中</text>
+  <text x="718" y="316" fill="#8b949e" font-size="13">的所有牌附魔：华彩。</text>
+
+  <text x="684" y="362" fill="#4ce6e0" font-size="14" font-weight="700">▸ RNG 预测 · 附带随机诅咒 (1张)</text>
+  <text x="700" y="392" fill="#c08ef7" font-size="15" font-weight="700">笨拙</text>
+  <text x="742" y="392" fill="#8b949e" font-size="13">(不可用)  [不可用 · 虚无]</text>
+  <text x="718" y="416" fill="#8b949e" font-size="13">不可用：不能被打出。 虚无：回合结束时若在手牌</text>
+  <text x="718" y="436" fill="#8b949e" font-size="13">中，则被消耗。</text>
+
+  <text x="684" y="482" fill="#56d364" font-size="14" font-weight="700">▸ 附带详情 · 效果词条详情</text>
+  <text x="700" y="512" fill="#f2c652" font-size="14" font-weight="600">附魔「华彩」</text>
+  <text x="718" y="536" fill="#8b949e" font-size="13">这张牌每场战斗能够重放一次。</text>
+
+  <!-- Footer Keybar -->
+  <line x1="60" y1="644" x2="1220" y2="644" stroke="#252d38" stroke-width="1"/>
+  <text x="60" y="672" fill="#6e7681" font-size="13">[↑/↓] 实时悬停透视   [1-9/Enter] 执行   [e] 结束回合   [u] 撤回   [r] 重打   [b] 回图   [n] 新局   [Esc] 秒切老板键   [q] 退出</text>
+</svg>

@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Build Trace</title>
+<style>
+:root{
+  --mono:"SF Mono","SFMono-Regular",ui-monospace,Menlo,Monaco,"Cascadia Code","JetBrains Mono",Consolas,monospace;
+  --sans:var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);
+  --bg:var(--color-background-primary,#0d0f12);
+  --bg2:var(--color-background-secondary,#12151a);
+  --bg3:var(--color-background-tertiary,#171c22);
+  --line:var(--color-border-primary,#22282f);
+  --line2:var(--color-border-secondary,#2c343e);
+  --fg:var(--color-text-primary,#c6cbd3);
+  --dim:var(--color-text-secondary,#6a727c);
+  --dim2:var(--color-text-tertiary,#4b535d);
+  --orange:#d97757; --green:#7db863; --blue:#5b9bd5; --red:#d46a6a; --yellow:#d3ad62; --purple:#9b8ede;
+  --cyan:#6cbcc2;
+  /* 卡牌珍稀度配色（暗色） */
+  --rar-white:#eef2f7;
+  --rar-blue:#63b3f5;
+  --rar-gold:#f2c652;
+  --rar-purple:#c08ef7;
+  --rar-status:#dc8686;
+  --rar-event:#6cbcc2;
+}
+:root[data-theme="light"]{
+  --bg:var(--color-background-primary,#f8fafc);
+  --bg2:var(--color-background-secondary,#ffffff);
+  --bg3:var(--color-background-tertiary,#f1f5f9);
+  --line:var(--color-border-primary,#e2e8f0);
+  --line2:var(--color-border-secondary,#cbd5e1);
+  --fg:var(--color-text-primary,#1e293b);
+  --dim:var(--color-text-secondary,#64748b);
+  --dim2:var(--color-text-tertiary,#94a3b8);
+  --orange:#c25937; --green:#2f7d32; --blue:#1d6fa5; --red:#c0392b; --yellow:#9a6b00; --purple:#6852c2;
+  --cyan:#1d7d84;
+  /* 卡牌珍稀度配色（亮色） */
+  --rar-white:#1e293b;
+  --rar-blue:#1565c0;
+  --rar-gold:#b27600;
+  --rar-purple:#7c3aed;
+  --rar-status:#b91c1c;
+  --rar-event:#0e7490;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg)}
+body{
+  font:12px/1.55 var(--mono);
+  overflow:hidden;user-select:none;cursor:default;-webkit-font-smoothing:antialiased;
+}
+#screen{display:flex;flex-direction:column;height:100vh;padding:6px 10px 5px}
+
+/* ---------- native side-pane header ---------- */
+#hdr{
+  border-bottom:1px solid var(--line);padding:2px 2px 6px;
+  display:flex;justify-content:space-between;align-items:center;gap:6px;
+  flex:0 0 auto;margin-bottom:4px;
+}
+#hdr .left{display:flex;align-items:center;gap:6px;min-width:0}
+.spark{color:var(--orange);font-size:12px;flex:0 0 auto}
+#hdr .t1{font-weight:600;color:var(--fg);white-space:nowrap}
+#hdr .sub{color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hdr .tools{display:flex;align-items:center;gap:3px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}
+.tbtn{
+  padding:1px 5px;border:1px solid var(--line);border-radius:3px;
+  background:var(--bg2);color:var(--dim);font:10.5px/1.45 var(--mono);
+  cursor:pointer;white-space:nowrap;
+}
+.tbtn:hover{border-color:var(--line2);color:var(--fg);background:var(--bg3)}
+.tbtn.accent{color:var(--orange)}
+.tbtn.ready{color:var(--yellow);border-color:color-mix(in srgb,var(--yellow) 45%,var(--line))}
+.tbtn:disabled{opacity:.38;cursor:default}
+
+/* ---------- transcript ---------- */
+#log{
+  flex:1 1 auto;min-height:80px;overflow-y:auto;overflow-x:hidden;
+  padding:4px 4px 4px 0;font-size:12px;line-height:1.68;
+}
+#log::-webkit-scrollbar{width:7px}
+#log::-webkit-scrollbar-thumb{background:var(--line2);border-radius:4px}
+.ln{display:flex;white-space:pre-wrap;word-break:break-word;line-height:1.68}
+.ts{color:var(--dim2);flex:0 0 auto;padding-right:6px;font-size:11px}
+.tag{flex:0 0 auto;padding-right:6px}
+.t-run{color:var(--purple)} .t-combat{color:var(--red)} .t-turn{color:var(--yellow)}
+.t-play{color:var(--green)} .t-enemy{color:var(--red)} .t-hand{color:var(--blue)}
+.t-io{color:var(--dim)} .t-ok{color:var(--green)} .t-err{color:var(--red)}
+.t-map{color:var(--purple)} .t-reward{color:var(--yellow)} .t-relic{color:var(--yellow)}
+.t-deck{color:var(--blue)} .t-cfg{color:var(--orange)}
+.body{flex:1 1 auto;min-width:0}
+.dot{color:var(--orange);flex:0 0 auto;width:1.4em}
+.pipe{color:var(--dim2);flex:0 0 auto;width:1.4em}
+.usr{padding-left:4px;margin:3px 0 2px;color:var(--dim);border-left:2px solid var(--line2)}
+.usr .gt{color:var(--dim2);margin-right:5px}
+.optline{cursor:pointer;border-radius:3px;padding:0 2px}
+.optline:hover{background:var(--bg2)}
+.optline .k{color:var(--orange);display:inline-block;width:2em}
+.optline .d{color:var(--dim)}
+.dim{color:var(--dim)}
+.g{color:var(--green)} .r{color:var(--red)} .b{color:var(--blue)}
+.y{color:var(--yellow)} .o{color:var(--orange)} .p{color:var(--purple)} .c{color:var(--cyan)}
+.ln.noise .body{color:var(--dim);opacity:.72}
+.ln.noise .ts{opacity:.55}
+
+/* ---------- card rarity classes ---------- */
+.rar-white{color:var(--rar-white)}
+.rar-blue{color:var(--rar-blue)}
+.rar-gold{color:var(--rar-gold);font-weight:600}
+.rar-purple{color:var(--rar-purple)}
+.rar-status{color:var(--rar-status)}
+.rar-event{color:var(--rar-event)}
+.upg{color:var(--green);font-weight:700}
+.tag-replay{font-size:10.5px;padding:0 3px;margin-left:3px;border-radius:2px;color:var(--cyan);border:1px solid color-mix(in srgb,var(--cyan) 50%,var(--line));background:color-mix(in srgb,var(--cyan) 12%,transparent);font-weight:600}
+.tag-ench{font-size:10.5px;padding:0 3px;margin-left:3px;border-radius:2px;color:var(--yellow);border:1px solid color-mix(in srgb,var(--yellow) 45%,var(--line));background:color-mix(in srgb,var(--yellow) 10%,transparent)}
+.tag-affl{font-size:10.5px;padding:0 3px;margin-left:3px;border-radius:2px;color:var(--red);border:1px solid color-mix(in srgb,var(--red) 45%,var(--line));background:color-mix(in srgb,var(--red) 12%,transparent)}
+.tr-preview{margin-left:6px;font-size:11px;opacity:.92}
+.upg-preview{margin-left:6px;font-size:11px;color:var(--green)}
+.dmg-up{color:var(--green);font-weight:600}
+.dmg-dn{color:var(--red)}
+.shop-sec{color:var(--dim);font-size:11px;margin-top:3px;padding-left:2px}
+.optline.sold{opacity:.38;cursor:default}
+.optline.cant-afford{opacity:.55}
+.event-desc{color:var(--dim);font-style:normal}
+
+/* ---------- setup / mode / ascension / modifiers ---------- */
+.cfg-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.cfg-btn{
+  display:inline-block;padding:0 6px;border:1px solid var(--line2);border-radius:3px;
+  background:var(--bg2);color:var(--dim);cursor:pointer;font-size:11px;line-height:1.5;
+}
+.cfg-btn:hover{border-color:var(--fg);color:var(--fg);background:var(--bg3)}
+.cfg-btn.on{border-color:var(--orange);color:var(--orange);background:color-mix(in srgb,var(--orange) 10%,var(--bg2))}
+.cfg-btn.mod-good.on{border-color:var(--green);color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--bg2))}
+.cfg-btn.mod-bad.on{border-color:var(--red);color:var(--red);background:color-mix(in srgb,var(--red) 10%,var(--bg2))}
+.mod-box{margin:2px 0 4px 4.5em;display:flex;flex-wrap:wrap;gap:4px}
+
+/* ---------- fixed status panel ---------- */
+#panel{
+  flex:0 0 auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+  padding:4px 0 5px;font-size:12px;line-height:1.55;
+}
+#panel .row{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 4px}
+#panel .pipe{color:var(--dim2);width:1.3em;flex:0 0 auto}
+#panel .row > span:last-child{flex:1 1 auto;min-width:0;white-space:pre-wrap;word-break:break-word}
+#hand{display:flex;flex-wrap:wrap;gap:2px 12px;padding-left:1.3em;margin-top:2px}
+.card{cursor:pointer;padding:0 2px;border-bottom:1px dashed transparent;border-radius:2px}
+.card:hover{border-bottom-color:var(--dim);background:var(--bg2)}
+.card .n{font-weight:500}
+.card .c{color:var(--dim)}
+.card .s{color:var(--dim)}
+.card.dead{opacity:.42}
+.card.glow-gold{border-bottom:1.5px solid var(--rar-gold);background:color-mix(in srgb,var(--rar-gold) 10%,transparent)}
+.card.glow-red{border-bottom:1.5px solid var(--red);background:color-mix(in srgb,var(--red) 10%,transparent)}
+.card.status{background:color-mix(in srgb,var(--red) 10%,transparent)}
+.card.curse{background:color-mix(in srgb,var(--purple) 10%,transparent)}
+.relic{cursor:help;border-bottom:1px dotted var(--yellow);padding:0 1px;border-radius:2px}
+.relic.relic-active{background:color-mix(in srgb,var(--yellow) 16%,transparent);border-bottom:1px solid var(--yellow)}
+.relic.relic-used{opacity:.42;text-decoration:line-through;border-bottom-color:transparent}
+.relic-cnt{color:var(--fg);font-size:11px;margin-left:1px}
+.potion-wrap{display:inline-flex;align-items:baseline;gap:2px;margin-right:8px}
+.potion-drop{cursor:pointer;color:var(--dim2);font-size:10.5px;padding:0 2px;border-radius:2px}
+.potion-drop:hover{color:var(--red);background:color-mix(in srgb,var(--red) 14%,transparent)}
+.pwr{cursor:help;font-size:11px;padding:0 4px;border-radius:2px;background:var(--bg2);border:1px solid var(--line);color:var(--fg);margin-left:3px}
+.orb{padding:0 4px;border-radius:2px;border:1px solid var(--line);background:var(--bg2);margin-right:5px;font-size:11px;display:inline-block}
+.orb-Lightning{color:var(--yellow);border-color:color-mix(in srgb,var(--yellow) 40%,var(--line))}
+.orb-Frost{color:var(--blue);border-color:color-mix(in srgb,var(--blue) 40%,var(--line))}
+.orb-Dark{color:var(--purple);border-color:color-mix(in srgb,var(--purple) 40%,var(--line))}
+.orb-Plasma{color:var(--orange);border-color:color-mix(in srgb,var(--orange) 40%,var(--line))}
+.orb-Glass{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 40%,var(--line))}
+.orb-empty{color:var(--dim2);border-style:dashed}
+.arrow-ok{color:var(--yellow);border-color:color-mix(in srgb,var(--yellow) 45%,var(--line))}
+.arrow-used{color:var(--dim2);border-style:dashed}
+.foe-item{cursor:pointer;padding:0 3px;border-radius:2px}
+.foe-item.tgt{background:color-mix(in srgb,var(--orange) 12%,transparent);border-bottom:1px solid var(--orange)}
+.potion{cursor:pointer;color:var(--purple);border-bottom:1px dashed transparent;padding:0 2px}
+.potion:hover{border-bottom-color:var(--purple)}
+.bar{letter-spacing:.5px}
+.pips{color:var(--yellow);letter-spacing:1px}
+
+/* ---------- terminal SVG DAG map ---------- */
+.mapbox{
+  margin:4px 0 6px 0;padding:7px 9px 6px;
+  border:1px solid var(--line);border-radius:4px;background:var(--bg2);
+  max-width:100%;
+}
+.map-hdr{
+  display:flex;justify-content:space-between;align-items:center;gap:8px;
+  font-size:11px;color:var(--dim);margin-bottom:4px;padding-bottom:4px;
+  border-bottom:1px solid var(--line);
+}
+.map-hdr .title{color:var(--fg);font-weight:500}
+.map-hdr .boss-tag{color:var(--red)}
+.map-controls{display:flex;align-items:center;gap:4px;flex:0 0 auto}
+.map-btn{
+  padding:0 5px;border:1px solid var(--line);border-radius:3px;background:var(--bg);
+  color:var(--dim);font:10.5px/1.45 var(--mono);cursor:pointer;
+}
+.map-btn:hover{border-color:var(--line2);color:var(--fg)}
+.map-btn.on{border-color:var(--fg);color:var(--fg);background:var(--bg3)}
+.map-inspect{
+  min-height:16px;font-size:11px;color:var(--dim);margin-bottom:3px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.map-svg-wrap{overflow-x:auto;overflow-y:visible}
+.map-svg{display:block;font-family:var(--mono);max-width:100%;height:auto}
+.map-svg .floor-guide{stroke:var(--line);stroke-width:1;stroke-dasharray:2,4;opacity:.55}
+.map-svg .floor-lbl{fill:var(--dim);font-size:10px}
+.map-svg .floor-lbl.cur{fill:var(--orange);font-weight:700}
+.map-svg .floor-lbl.boss{fill:var(--red);font-weight:600}
+.map-svg .col-lbl{fill:var(--dim2);font-size:9.5px}
+
+/* edges */
+.map-svg .medge{fill:none;stroke-linecap:round;transition:opacity .12s,stroke .12s,stroke-width .12s}
+.map-svg .medge.e-dead{stroke:var(--line2);stroke-width:1;stroke-dasharray:2,3;opacity:.42}
+.map-svg .medge.e-reach{stroke:var(--dim);stroke-width:1.45;opacity:.85}
+.map-svg .medge.e-visited{stroke:var(--orange);stroke-width:1.7;opacity:.68}
+.map-svg .medge.e-next{stroke:var(--yellow);stroke-width:2;opacity:.95}
+.map-svg .medge.e-entry{stroke:var(--orange);stroke-width:1.3;stroke-dasharray:3,3;opacity:.8}
+
+/* nodes */
+.map-svg .mnode{transition:opacity .12s}
+.map-svg .mnode.n-dead{opacity:.28}
+.map-svg .mnode.n-sel{cursor:pointer}
+.map-svg .mnode .chip{rx:3;ry:3;transition:stroke .12s,fill .12s}
+.map-svg .mnode.n-sel:hover .chip{stroke:var(--yellow);stroke-width:2}
+.map-svg .mnode .glyph{font-size:10.5px;font-weight:600;pointer-events:none}
+.map-svg .mnode .optk{font-size:10px;font-weight:700;fill:var(--orange);pointer-events:none}
+
+/* hover path tracing */
+.map-svg.hl-active .mnode{opacity:.17}
+.map-svg.hl-active .medge{opacity:.10}
+.map-svg.hl-active .mnode.hl-self,
+.map-svg.hl-active .mnode.hl-fwd,
+.map-svg.hl-active .mnode.hl-bwd{opacity:1}
+.map-svg.hl-active .mnode.hl-self .chip{stroke:var(--yellow);stroke-width:2}
+.map-svg.hl-active .mnode.hl-fwd .chip{stroke:var(--yellow);stroke-width:1.4}
+.map-svg.hl-active .mnode.hl-bwd .chip{stroke:var(--orange);stroke-width:1.4}
+.map-svg.hl-active .medge.hl-fwd{stroke:var(--yellow);stroke-width:2.1;stroke-dasharray:none;opacity:1}
+.map-svg.hl-active .medge.hl-bwd{stroke:var(--orange);stroke-width:2.1;stroke-dasharray:none;opacity:1}
+
+.map-legend{
+  margin-top:4px;padding-top:4px;border-top:1px solid var(--line);
+  font-size:10.5px;color:var(--dim);display:flex;flex-wrap:wrap;gap:2px 8px;
+}
+.map-legend span b{font-weight:600}
+
+#tip{
+  position:fixed;z-index:60;width:min(340px,42vw);max-width:360px;max-height:calc(100vh - 150px);
+  overflow-y:auto;padding:7px 10px;border-radius:5px;
+  background:var(--bg3);border:1px solid var(--line2);color:var(--fg);font-size:11px;
+  line-height:1.5;pointer-events:none;display:none;box-shadow:0 8px 24px rgba(0,0,0,.48);
+  white-space:pre-wrap;right:12px;left:auto;
+}
+#tip .tt{color:var(--fg);font-weight:600;margin-bottom:2px}
+#tip .td{color:var(--dim)}
+#tip .tp{margin-top:5px;padding-top:4px;border-top:1px solid var(--line);color:var(--fg)}
+#tip .tp-lbl{color:var(--orange);font-weight:600;margin-bottom:2px}
+
+/* ---------- input ---------- */
+#inputbar{flex:0 0 auto;padding-top:5px}
+#box{border:1px solid var(--line2);border-radius:4px;padding:4px 8px;display:flex;gap:7px;background:var(--bg2)}
+#box:focus-within{border-color:var(--dim)}
+#prompt{color:var(--orange);font-weight:600}
+#cmd{flex:1;background:transparent;border:0;outline:none;color:var(--fg);font:12px var(--mono);caret-color:var(--fg);padding:0}
+#cmd::placeholder{color:var(--dim2)}
+#hint{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px;color:var(--dim2);padding:3px 2px 0;white-space:nowrap;overflow:hidden}
+#hint b{color:var(--dim);font-weight:500}
+#hint .l{overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- work view (boss key) ---------- */
+#panic{position:fixed;inset:0;background:var(--bg);z-index:50;padding:8px 12px;overflow-y:auto;display:none}
+#panic.on{display:block}
+#panic .ph{border-bottom:1px solid var(--line);padding:2px 0 6px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:baseline}
+#panic .pl{white-space:pre-wrap;color:var(--fg);font-size:12px;line-height:1.6}
+#panic .k{color:var(--orange)} #panic .g{color:var(--green)} #panic .r{color:var(--red)}
+#panic .d{color:var(--dim)} #panic .y{color:var(--yellow)}
+</style>
+</head>
+<body>
+
+<div id="screen">
+  <header id="hdr">
+    <div class="left">
+      <span class="spark" id="spark">✻</span>
+      <span class="t1" id="brand-title">Build Trace</span>
+      <span class="sub" id="hdr-sub">pipeline · runtime</span>
+    </div>
+    <div class="tools">
+      <button class="tbtn" id="btn-map" title="全图 (m)">map</button>
+      <button class="tbtn" id="btn-peek" title="牌堆与洗牌预测 (p)">peek</button>
+      <button class="tbtn" id="btn-deck" title="牌组 (d)">deck</button>
+      <button class="tbtn" id="btn-undo" title="退回上一步 / 上一张牌 (u)">undo</button>
+      <button class="tbtn" id="btn-retry" title="重打本场战斗 (r)">retry</button>
+      <button class="tbtn" id="btn-back" title="退回地图 (b)">map↩</button>
+      <button class="tbtn accent" id="btn-new" title="选人/模式/难度 (n)">new</button>
+      <button class="tbtn" id="btn-ctx" style="display:none" title="附当前状态给对话助手">ctx</button>
+      <button class="tbtn" id="btn-panic" title="切换工作视图 (Esc)">esc</button>
+    </div>
+  </header>
+
+  <main id="log"></main>
+
+  <section id="panel">
+    <div class="row"><span class="pipe">⎿</span><span id="self-line"></span></div>
+    <div class="row" id="row-foe"><span class="pipe"></span><span id="foe-line"></span></div>
+    <div class="row" id="row-mech" style="display:none"><span class="pipe"></span><span id="mech-line"></span></div>
+    <div class="row" id="row-relic"><span class="pipe"></span><span id="relic-line"></span></div>
+    <div class="row" id="row-potion"><span class="pipe"></span><span id="potion-line"></span></div>
+    <div id="hand"></div>
+  </section>
+
+  <section id="inputbar">
+    <div id="box">
+      <span id="prompt">&gt;</span>
+      <input id="cmd" autocomplete="off" spellcheck="false" placeholder="command (1-9, e, u, r, b, m, p, tr, d, n, a0-a10)">
+    </div>
+    <div id="hint">
+      <div class="l" id="keys"><b>1-9</b> 选/出 &nbsp; <b>e</b> 结束 &nbsp; <b>u</b> 撤回上步 &nbsp; <b>r</b> 重打 &nbsp; <b>b</b> 回图 &nbsp; <b>t</b> 目标 &nbsp; <b>m</b> 全图 &nbsp; <b>p</b> 预测 &nbsp; <b>d</b> 牌组 &nbsp; <b>n</b> 开局 &nbsp; <b>esc</b> 切工作</div>
+    </div>
+  </section>
+</div>
+
+<div id="tip"></div>
+
+<div id="panic">
+  <div class="ph">
+    <div><span class="spark">✻</span> <b id="panic-title">Build Trace</b> <span class="dim" id="panic-pipe">· api-service (main)</span></div>
+    <div class="dim" style="font-size:11px">press Esc to resume</div>
+  </div>
+  <div class="pl" id="panic-body"></div>
+</div>
+
+<script>
+/*__APP_BUNDLE__*/
+</script>
+</body>
+</html>

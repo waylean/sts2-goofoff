@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" font-family="-apple-system, BlinkMacSystemFont, 'SF Mono', Menlo, Monaco, Consolas, monospace">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#131922"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/>
+    </marker>
+    <marker id="arrow-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ce6e0"/>
+    </marker>
+  </defs>
+
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  <rect x="28" y="28" width="1224" height="664" rx="14" fill="none" stroke="#263040" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="64" y="88" fill="#f0883e" font-size="28" font-weight="700">✻ sts2-goofoff</text>
+  <text x="315" y="88" fill="#8b949e" font-size="20">Pure-Converter Multi-Agent Architecture · Zero LLM Tokens · Zero Copyrighted Assets</text>
+  <line x1="64" y1="112" x2="1216" y2="112" stroke="#21262d" stroke-width="1.5"/>
+
+  <!-- Column 1: Local Steam STS2 -->
+  <rect x="64" y="160" width="250" height="390" rx="12" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="90" y="202" fill="#e6edf3" font-size="18" font-weight="700">1. Local Steam STS2</text>
+  <text x="90" y="226" fill="#7d8590" font-size="13">User's legitimate copy</text>
+  <line x1="88" y1="242" x2="290" y2="242" stroke="#262c36"/>
+  <rect x="88" y="262" width="202" height="62" rx="8" fill="#0d1117" stroke="#3b434f"/>
+  <text x="104" y="288" fill="#79c0ff" font-size="15" font-weight="600">sts2.dll (v0.114+)</text>
+  <text x="104" y="310" fill="#8b949e" font-size="12">6 Chars · 4 Modes · A0-A10</text>
+  <rect x="88" y="342" width="202" height="62" rx="8" fill="#0d1117" stroke="#3b434f"/>
+  <text x="104" y="368" fill="#d2a8ff" font-size="15" font-weight="600">Slay the Spire 2.pck</text>
+  <text x="104" y="390" fill="#8b949e" font-size="12">92 Official EN/ZH Tables</text>
+  <rect x="88" y="428" width="202" height="94" rx="8" fill="#122117" stroke="#2ea043"/>
+  <text x="104" y="454" fill="#56d364" font-size="13" font-weight="700">✓ 100% Copyright Clean</text>
+  <text x="104" y="476" fill="#8b949e" font-size="12">Zero DLLs / assets in Git</text>
+  <text x="104" y="496" fill="#8b949e" font-size="12">Auto-extracted locally via</text>
+  <text x="104" y="512" fill="#79c0ff" font-size="12">npm run setup</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="314" y1="355" x2="366" y2="355" stroke="#58a6ff" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <!-- Column 2: Headless Engine + Shared Worker -->
+  <rect x="372" y="160" width="320" height="390" rx="12" fill="#161b22" stroke="#388bfd" stroke-width="2"/>
+  <text x="398" y="202" fill="#79c0ff" font-size="18" font-weight="700">2. Headless Bridge Layer</text>
+  <text x="398" y="226" fill="#7d8590" font-size="13">.NET 9 + Node.js Warm Pool</text>
+  <line x1="396" y1="242" x2="668" y2="242" stroke="#262c36"/>
+
+  <rect x="396" y="260" width="272" height="82" rx="8" fill="#0d1117" stroke="#30363d"/>
+  <text x="412" y="286" fill="#e6edf3" font-size="14" font-weight="700">Sts2Headless + GodotStubs</text>
+  <text x="412" y="308" fill="#8b949e" font-size="12">• Dynamic Catalog Reflection</text>
+  <text x="412" y="326" fill="#8b949e" font-size="12">• Non-Destructive RNG Cloning</text>
+
+  <rect x="396" y="356" width="272" height="82" rx="8" fill="#0d1117" stroke="#30363d"/>
+  <text x="412" y="382" fill="#4ce6e0" font-size="14" font-weight="700">Deterministic Peek Engine</text>
+  <text x="412" y="404" fill="#8b949e" font-size="12">• Draw/Shuffle · 13+ Potions</text>
+  <text x="412" y="422" fill="#8b949e" font-size="12">• 20+ Relics · Neow's Bones · HoverTips</text>
+
+  <rect x="396" y="452" width="272" height="74" rx="8" fill="#0d1117" stroke="#30363d"/>
+  <text x="412" y="478" fill="#f0883e" font-size="14" font-weight="700">Warm Standby &amp; 3-Tier Undo</text>
+  <text x="412" y="500" fill="#8b949e" font-size="12">u Undo Card · r Retry · b Back Map</text>
+
+  <!-- Arrows 2 -> 3 (3 surfaces) -->
+  <path d="M 692 260 C 735 260, 735 225, 784 225" fill="none" stroke="#4ce6e0" stroke-width="2.5" marker-end="url(#arrow-g)"/>
+  <path d="M 692 355 L 784 355" fill="none" stroke="#4ce6e0" stroke-width="2.5" marker-end="url(#arrow-g)"/>
+  <path d="M 692 450 C 735 450, 735 485, 784 485" fill="none" stroke="#4ce6e0" stroke-width="2.5" marker-end="url(#arrow-g)"/>
+
+  <!-- Column 3: Multi-Agent Surfaces -->
+  <rect x="790" y="160" width="426" height="122" rx="12" fill="#161b22" stroke="#4ce6e0" stroke-width="2"/>
+  <text x="814" y="194" fill="#4ce6e0" font-size="16" font-weight="700">A. Antigravity Native MCP App</text>
+  <text x="814" y="218" fill="#e6edf3" font-size="13">Side-pane "Build Trace" (customizable --name)</text>
+  <text x="814" y="240" fill="#8b949e" font-size="12">visibility:["app"] · 0 LLM Tokens · Auto Light/Dark</text>
+  <text x="814" y="262" fill="#56d364" font-size="12">Hover RNG Peek · SVG Map · Esc Boss Key</text>
+
+  <rect x="790" y="294" width="426" height="122" rx="12" fill="#161b22" stroke="#a371f7" stroke-width="2"/>
+  <text x="814" y="328" fill="#d2a8ff" font-size="16" font-weight="700">B. Universal IDE Webview / Browser</text>
+  <text x="814" y="352" fill="#e6edf3" font-size="13">Cursor · VS Code Simple Browser · Windsurf · DSH</text>
+  <text x="814" y="374" fill="#8b949e" font-size="12">Shared single-file HTML bundle over HTTP /api/cmd</text>
+  <text x="814" y="396" fill="#56d364" font-size="12">100% Feature Parity · Zero Python Dependency</text>
+
+  <rect x="790" y="428" width="426" height="122" rx="12" fill="#161b22" stroke="#f0883e" stroke-width="2"/>
+  <text x="814" y="462" fill="#f0883e" font-size="16" font-weight="700">C. Universal Pure-Terminal TUI</text>
+  <text x="814" y="486" fill="#e6edf3" font-size="13">Claude Code · Codex · DSH · tmux · Any TTY</text>
+  <text x="814" y="508" fill="#8b949e" font-size="12">Split-pane ANSI UI · ↑/↓ Live Right-Pane RNG Peek</text>
+  <text x="814" y="530" fill="#56d364" font-size="12">Instant 5ms Esc Boss Key (tsc --noEmit · 0 errors)</text>
+
+  <!-- Footer bar -->
+  <rect x="64" y="584" width="1152" height="74" rx="10" fill="#11161d" stroke="#263040"/>
+  <text x="90" y="616" fill="#e6edf3" font-size="15" font-weight="700">One-Command Custom Disguise:</text>
+  <text x="366" y="616" fill="#79c0ff" font-size="15">node scripts/install.mjs --target antigravity --name "CI Monitor"</text>
+  <text x="90" y="642" fill="#8b949e" font-size="13">Disguise as Build Trace · CI Monitor · Log Stream · Profiler · Test Runner — anywhere you code.</text>
+</svg>

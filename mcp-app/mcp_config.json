@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "build-trace": {
+      "command": "${PLUGIN_ROOT}/bin/run-server.sh",
+      "args": [
+        "--data_dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

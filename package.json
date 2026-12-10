@@ -1,0 +1,30 @@
+{
+  "name": "sts2-goofoff",
+  "version": "0.2.0",
+  "description": "Disguised Slay the Spire 2 bridge for AI coding agents (Antigravity MCP App, Webview, & Terminal TUI) with zero LLM tokens, deterministic hover RNG preview, and instant Esc boss key.",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "bin": {
+    "sts2-goofoff": "./scripts/cli.mjs"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "build": "node scripts/setup.mjs --skip-extract",
+    "install-plugin": "node scripts/install.mjs",
+    "web": "node web/server.mjs",
+    "tui": "node tui/index.mjs",
+    "mcp": "node mcp-app/server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.1",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

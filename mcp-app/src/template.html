@@ -82,14 +82,15 @@ body{
   display:none;flex-direction:column;overflow:hidden;
   background:var(--bg);font:11.5px/1.62 var(--mono);color:var(--fg);
 }
-body.stealth-full #code-cover{display:flex;flex:1 1 auto;min-height:80px}
+body.stealth-full #code-cover{display:flex;flex:1 1 0;min-height:80px}
 body.stealth-full #log{display:none}
 body.stealth-compact #code-cover{
-  display:flex;flex:1 1 auto;min-height:96px;
+  display:flex;flex:1 1 0;min-height:96px;
   border-bottom:1px solid var(--line);margin-bottom:2px;
 }
 body.stealth-compact #log{
-  flex:0 1 auto;min-height:0;max-height:74%;
+  flex:0 0 auto;min-height:0;max-height:calc(100% - 104px);
+  padding:6px 4px 6px 0;
 }
 body.stealth-compact #log > *:not(.cur-view){display:none !important}
 #code-cover .cc-tabs{

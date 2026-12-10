@@ -3222,6 +3222,7 @@ public class RunSimulator
 
         var removal = RunManager.Instance.MerchantSynchronizer.GetLocalInventory().CardRemovalEntry;
         if (removal == null) return Error("No card removal available");
+        if (!removal.IsStocked) return Error("Card removal already used");
         if (player.Gold < removal.Cost) return Error("Not enough gold");
 
         try

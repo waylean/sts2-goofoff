@@ -647,7 +647,7 @@ function intentOne(it) {
   if (t === "Debuff") return '<span class="p">削弱</span>';
   if (t === "Heal") return '<span class="g">治疗</span>';
   if (/Status/i.test(t)) return '<span class="p">塞牌</span>';
-  if (/Attack/i.test(t)) return '<span class="r">攻' + hitStr + "</span>";
+  if (/Attack|DeathBlow/i.test(t)) return '<span class="r">攻' + hitStr + "</span>";
   if (/Defend|Block|Blocking/i.test(t)) return '<span class="b">防</span>';
   if (/Stun/i.test(t)) return '<span class="y">眩晕</span>';
   if (/Escape/i.test(t)) return '<span class="y">逃跑</span>';
@@ -808,11 +808,12 @@ function renderPanel(st) {
     self += '  <span class="dim" style="cursor:help;border-bottom:1px dotted var(--dim2)" data-peek-piles="1" data-tip="<div class=\'tt\'>牌堆预测</div><div class=\'td\'>正在读取抽牌堆与洗牌顺序…</div>">r' + (st.round || 0) + " · " +
       (st.draw_pile_count || 0) + "/" + (st.discard_pile_count || 0) +
       (exCnt > 0 ? '/<span class="p">' + exCnt + "</span>" : "/0") + "</span>";
-    // 汇总本回合所有存活敌人的合计来袭伤害 vs 当前格挡
+    // 汇总本回合所有存活敌人的合计来袭伤害 vs 当前格挡（显式按攻击意图类型过滤）
     let totalInc = 0;
     for (const en of enemies) {
       if (!en || en.hp <= 0) continue;
       for (const it of (en.intents || [])) {
+        if (!/attack|deathblow/i.test(it.type || "")) continue;
         if (it.total_damage != null) totalInc += it.total_damage;
         else if (it.damage != null) totalInc += it.damage * (it.hits || 1);
       }
@@ -945,6 +946,15 @@ function renderPanel(st) {
       }).join("");
   } else {
     hand.innerHTML = "";
+  }
+
+  // 若玩家在当前战斗中打开了 peek，则每次出牌/喝药/换回合后自动静默刷新，保持与牌堆实时同步
+  if (isCombat) {
+    if (S.peekLiveEl && document.body.contains(S.peekLiveEl)) {
+      refreshLivePeek();
+    }
+  } else {
+    S.peekLiveEl = null;
   }
 }
 
@@ -2234,36 +2244,67 @@ function drawMap(map, selectable, initialMode) {
 /* =========================================================
    深度 Peek（抽牌+跨洗牌 / 药水悬停 / 变化牌） & 三级撤回
    ========================================================= */
-async function showPeek() {
-  const r = await api({ cmd: "peek" });
-  if (!r || r.type !== "peek") {
-    line("peek", "不在战斗里，没有牌堆可看", "t-io");
-    return;
-  }
+let _livePeekSeq = 0;
+
+function renderPeekRowsHtml(r) {
   const draw = r.draw || [];
   const disc = r.discard || [];
   const ex = r.exhaust || [];
   const nextShuf = r.next_shuffle || [];
-  line("peek", "抽牌堆 " + (r.draw_count || 0) + " · 弃牌堆 " + (r.discard_count || 0) +
-    " · 消耗堆 " + (r.exhaust_count || 0) + " · 手牌 " + (r.hand_count || 0), "t-hand");
+  const rows = [];
+  const mk = (body) =>
+    '<div class="ln"><span class="ts">' + now() +
+    '</span><span class="tag t-hand">[peek]</span><span class="body">' + body + "</span></div>";
+  rows.push(mk("抽牌堆 " + (r.draw_count || 0) + " · 弃牌堆 " + (r.discard_count || 0) +
+    " · 消耗堆 " + (r.exhaust_count || 0) + " · 手牌 " + (r.hand_count || 0) +
+    ' <span class="dim">(实时同步)</span>'));
   if (draw.length) {
-    line("peek", '<span class="dim">下一张→</span> ' + draw.map((c, i) => {
+    rows.push(mk('<span class="dim">下一张→</span> ' + draw.map((c, i) => {
       const stat = cardStat(c);
       return (i === 0 ? '<span class="o">▸</span>' : "") + cardNameHtml(c) +
         (stat ? '<span class="dim">(' + esc(stat) + ")</span>" : "") + cardTagsHtml(c);
-    }).join("  "), "t-hand");
+    }).join("  ")));
   }
   if (nextShuf.length) {
-    line("peek", '<span class="dim">洗牌后→</span> ' + nextShuf.slice(0, 12).map((c) => cardNameHtml(c) + cardTagsHtml(c)).join("  ") +
-      (nextShuf.length > 12 ? " …" : ""), "t-hand");
+    rows.push(mk('<span class="dim">洗牌后→</span> ' + nextShuf.slice(0, 12).map((c) => cardNameHtml(c) + cardTagsHtml(c)).join("  ") +
+      (nextShuf.length > 12 ? " …" : "")));
   } else if (disc.length) {
-    line("peek", '<span class="dim">弃牌堆 </span> ' + disc.slice(0, 12).map((c) => cardNameHtml(c)).join("  ") +
-      (disc.length > 12 ? " …" : ""), "t-hand");
+    rows.push(mk('<span class="dim">弃牌堆 </span> ' + disc.slice(0, 12).map((c) => cardNameHtml(c)).join("  ") +
+      (disc.length > 12 ? " …" : "")));
   }
   if (ex.length) {
-    line("peek", '<span class="p">消耗堆 </span> ' + ex.slice(0, 15).map((c) => cardNameHtml(c)).join("  ") +
-      (ex.length > 15 ? " …" : ""), "t-hand");
+    rows.push(mk('<span class="p">消耗堆 </span> ' + ex.slice(0, 15).map((c) => cardNameHtml(c)).join("  ") +
+      (ex.length > 15 ? " …" : "")));
   }
+  return rows.join("");
+}
+
+async function refreshLivePeek() {
+  if (!S.peekLiveEl || !document.body.contains(S.peekLiveEl)) return;
+  const seq = ++_livePeekSeq;
+  const r = await api({ cmd: "peek" });
+  if (seq !== _livePeekSeq || !S.peekLiveEl || !document.body.contains(S.peekLiveEl)) return;
+  if (!r || r.type !== "peek") return;
+  S.peekLiveEl.innerHTML = renderPeekRowsHtml(r);
+}
+
+async function showPeek() {
+  const seq = ++_livePeekSeq;
+  const r = await api({ cmd: "peek" });
+  if (seq !== _livePeekSeq) return;
+  if (!r || r.type !== "peek") {
+    line("peek", "不在战斗里，没有牌堆可看", "t-io");
+    return;
+  }
+  if (S.peekLiveEl && document.body.contains(S.peekLiveEl)) {
+    S.peekLiveEl.remove();
+  }
+  const box = document.createElement("div");
+  box.className = "peek-live-box";
+  box.innerHTML = renderPeekRowsHtml(r);
+  $("log").appendChild(box);
+  S.peekLiveEl = box;
+  trim();
 }
 
 async function showTransformPeek() {

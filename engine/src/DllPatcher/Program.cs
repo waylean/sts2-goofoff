@@ -91,7 +91,9 @@ foreach (var type in AllTypes(module.Types))
     {
         foreach (var method in type.Methods)
         {
-            if (vfxNoOpNames.Contains(method.Name) && method.Body != null)
+            if (vfxNoOpNames.Contains(method.Name) &&
+                method.Body != null &&
+                method.ReturnType.FullName == "System.Void")
             {
                 var il = method.Body.GetILProcessor();
                 il.Body.Instructions.Clear();
@@ -110,6 +112,7 @@ foreach (var type in AllTypes(module.Types))
             if (instr.OpCode == OpCodes.Callvirt &&
                 instr.Operand is MethodReference mr &&
                 mr.DeclaringType?.FullName == "MegaCrit.Sts2.Core.Nodes.NGame" &&
+                mr.ReturnType?.FullName == "System.Void" &&
                 vfxNoOpNames.Contains(mr.Name))
             {
                 instr.OpCode = OpCodes.Call;

@@ -1034,7 +1034,8 @@ function renderPanel(st) {
   } else {
     self += '  <span class="y">' + (p.gold || 0) + "g</span>" +
       (st.context ? '  <span class="dim">act ' + st.context.act + " · F" + st.context.floor +
-        (st.context.boss?.name ? " · boss " + esc(st.context.boss.name) : "") + "</span>" : "");
+        (st.context.boss?.name ? " · boss " + esc(st.context.boss.name) +
+          (st.context.second_boss?.name ? " → " + esc(st.context.second_boss.name) : "") : "") + "</span>" : "");
   }
   $("self-line").innerHTML = self;
 
@@ -2244,6 +2245,12 @@ function buildMapGraph(map, selectable) {
     if (bn.col == null) bn.col = Math.floor((minCol + maxCol) / 2);
     bossKey = addNode(bn);
   }
+  let secondBossKey = null;
+  if (map.second_boss && map.second_boss.row != null) {
+    const sbn = Object.assign({ children: [], visited: false, current: false }, map.second_boss);
+    if (sbn.col == null) sbn.col = Math.floor((minCol + maxCol) / 2);
+    secondBossKey = addNode(sbn);
+  }
 
   nodes.forEach((n, k) => {
     (n.children || []).forEach((ch) => {
@@ -2251,7 +2258,15 @@ function buildMapGraph(map, selectable) {
       if (!nodes.has(ck)) return;
       fwd.get(k).push(ck);
       rev.get(ck).push(k);
-      edges.push({ id: k + "->" + ck, fromKey: k, toKey: ck, from: n, to: nodes.get(ck), isBoss: ck === bossKey });
+      edges.push({
+        id: k + "->" + ck,
+        fromKey: k,
+        toKey: ck,
+        from: n,
+        to: nodes.get(ck),
+        isBoss: ck === bossKey,
+        isBossLink: k === bossKey && ck === secondBossKey,
+      });
     });
   });
 
@@ -2336,7 +2351,7 @@ function buildMapGraph(map, selectable) {
     return { fwdNodes, fwdEdges, bwdNodes, bwdEdges };
   }
 
-  return { nodes, fwd, rev, edges, bossKey, cur, curKey, selMap, reachable, minRow, maxRow, minCol, maxCol, routeSummary, traceNode };
+  return { nodes, fwd, rev, edges, bossKey, secondBossKey, cur, curKey, selMap, reachable, minRow, maxRow, minCol, maxCol, routeSummary, traceNode };
 }
 
 function drawMap(map, selectable, initialMode) {
@@ -2369,15 +2384,19 @@ function drawMap(map, selectable, initialMode) {
     const act = map.context?.act || 1;
     const actName = map.context?.act_name || "";
     const bossName = map.boss?.name || map.context?.boss?.name || "Boss";
+    const secondBossName = map.second_boss?.name || map.context?.second_boss?.name || "";
+    const hasDoubleBoss = !!g.secondBossKey;
 
     const svgParts = ['<svg class="map-svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '">'];
 
     for (let r = hi; r >= lo; r--) {
       const y = cy(r);
-      const isBossRow = g.bossKey && g.nodes.get(g.bossKey).row === r;
+      const isBoss1Row = g.bossKey && g.nodes.get(g.bossKey).row === r;
+      const isBoss2Row = g.secondBossKey && g.nodes.get(g.secondBossKey).row === r;
+      const isBossRow = isBoss1Row || isBoss2Row;
       const isCurRow = g.cur && g.cur.row === r;
       svgParts.push('<line class="floor-guide" x1="' + (PAD_L - 4) + '" y1="' + y + '" x2="' + (W - PAD_R + 4) + '" y2="' + y + '"/>');
-      const lbl = isBossRow ? "BOSS" : (isCurRow ? "▸" : " ") + "F" + String(r).padStart(2, "0");
+      const lbl = isBoss2Row ? "B2" : isBoss1Row ? (hasDoubleBoss ? "B1" : "BOSS") : (isCurRow ? "▸" : " ") + "F" + String(r).padStart(2, "0");
       svgParts.push('<text class="floor-lbl' + (isCurRow ? " cur" : isBossRow ? " boss" : "") + '" x="' + (PAD_L - 8) + '" y="' + (y + 3.5) + '" text-anchor="end">' + lbl + "</text>");
     }
 
@@ -2432,7 +2451,9 @@ function drawMap(map, selectable, initialMode) {
 
     g.nodes.forEach((n, k) => {
       if (n.row < lo || n.row > hi) return;
-      const isBoss = k === g.bossKey;
+      const isBoss1 = k === g.bossKey;
+      const isBoss2 = k === g.secondBossKey;
+      const isBoss = isBoss1 || isBoss2;
       const isCur = g.curKey === k || !!n.current;
       const selInfo = g.selMap.get(k);
       const isSel = !!selInfo;
@@ -2442,7 +2463,9 @@ function drawMap(map, selectable, initialMode) {
       const x = cx(n.col), y = cy(n.row);
       const st = getNodePalette(n.type);
       const glyph = NODE_CHAR[n.type] || "?";
-      const chipW = isBoss ? Math.max(92, Math.min(168, bossName.length * 11 + 42)) : (isSel ? 36 : CHIP_W);
+      const curBossName = isBoss2 ? (secondBossName || "Boss 2") : bossName;
+      const bossTag = isBoss2 ? "[B2] " : (hasDoubleBoss ? "[B1] " : "[B] ");
+      const chipW = isBoss ? Math.max(96, Math.min(182, curBossName.length * 11 + (isSel ? 60 : 46))) : (isSel ? 36 : CHIP_W);
 
       let fill = st.bg, stroke = st.bd, strokeW = (n.type === "RestSite" || n.type === "Rest" || n.type === "Elite") ? 1.35 : 1.1, txtColor = st.fg;
       if (isCur) {
@@ -2463,7 +2486,8 @@ function drawMap(map, selectable, initialMode) {
         '" width="' + chipW + '" height="' + CHIP_H + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"/>');
 
       if (isBoss) {
-        svgParts.push('<text class="glyph" x="' + x + '" y="' + (y + 3.6) + '" text-anchor="middle" fill="' + txtColor + '">[B] ' + esc(bossName) + "</text>");
+        const prefix = isSel ? '<tspan class="optk">' + (selInfo.optIdx + 1) + ':</tspan>' : "";
+        svgParts.push('<text class="glyph" x="' + x + '" y="' + (y + 3.6) + '" text-anchor="middle" fill="' + txtColor + '">' + prefix + bossTag + esc(curBossName) + "</text>");
       } else if (isSel) {
         svgParts.push('<text class="glyph" x="' + x + '" y="' + (y + 3.6) + '" text-anchor="middle">' +
           '<tspan class="optk">' + (selInfo.optIdx + 1) + ':</tspan><tspan fill="' + txtColor + '">' + glyph + "</tspan></text>");
@@ -2484,7 +2508,7 @@ function drawMap(map, selectable, initialMode) {
       '<div class="map-hdr">' +
         '<div><span class="title">act ' + act + (actName ? " · " + esc(actName) : "") + "</span>" +
           " · F" + String(lo).padStart(2, "0") + "–F" + String(hi).padStart(2, "0") +
-          ' · <span class="boss-tag">boss: ' + esc(bossName) + "</span></div>" +
+          ' · <span class="boss-tag">boss: ' + esc(bossName) + (secondBossName ? " → " + esc(secondBossName) : "") + "</span></div>" +
         '<div class="map-controls">' +
           '<button class="map-btn' + (mode === "full" ? " on" : "") + '" data-m="full">全图</button>' +
           '<button class="map-btn' + (mode === "local" ? " on" : "") + '" data-m="local">局部</button>' +
@@ -2529,15 +2553,17 @@ function drawMap(map, selectable, initialMode) {
         if (tr.fwdEdges.has(ek)) el.classList.add("hl-fwd");
         else if (tr.bwdEdges.has(ek) || ek === "START->" + k) el.classList.add("hl-bwd");
       });
-      const isBoss = k === g.bossKey;
+      const isBoss1 = k === g.bossKey;
+      const isBoss2 = k === g.secondBossKey;
       const selInfo = g.selMap.get(k);
-      const summary = isBoss ? "最终关底" : g.routeSummary(k);
+      const summary = isBoss2 ? "最终关底" : isBoss1 ? (hasDoubleBoss ? "双Boss首战 · 下一战 " + (secondBossName || "Boss 2") : "最终关底") : g.routeSummary(k);
       const statusTxt = g.curKey === k ? " · 当前"
         : selInfo ? " · 可进入(" + (selInfo.optIdx + 1) + ")"
         : n.visited ? " · 已经过"
         : g.reachable.has(k) ? " · 可达"
         : " · 不可达";
-      const label = isBoss ? ("BOSS · " + bossName)
+      const label = isBoss2 ? ("BOSS 2 · " + (secondBossName || "Boss 2"))
+        : isBoss1 ? ((hasDoubleBoss ? "BOSS 1 · " : "BOSS · ") + bossName)
         : "F" + String(n.row).padStart(2, "0") + " c" + n.col + " · " + (NODE_CN[n.type] || n.type);
       const baseInspect = "<b>" + esc(label) + '</b><span class="o">' + esc(statusTxt) + "</span>" +
         (summary ? ' <span class="dim">|</span> <span class="y">' + esc(summary) + "</span>" : "");

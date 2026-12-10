@@ -184,6 +184,7 @@ internal class LocLookup
     public string Power(string entry) => Bilingual("powers", entry + ".title");
     public string Event(string entry) => Bilingual("events", entry + ".title");
     public string Act(string entry) => Bilingual("acts", entry + ".title");
+    public string Encounter(string entry) => Bilingual("encounters", entry + ".title");
 
     /// <summary>Resolve a full loc key like "TABLE.KEY.SUB" by searching all tables.</summary>
     public string BilingualFromKey(string locKey)
@@ -3882,6 +3883,24 @@ public class RunSimulator
         return DetectDecisionPoint();
     }
 
+    private bool IsAtFirstOfDoubleBoss()
+    {
+        var map = _runState?.Map;
+        var cur = _runState?.CurrentMapCoord;
+        if (map?.SecondBossMapPoint == null || !cur.HasValue) return false;
+        return cur.Value.col == map.BossMapPoint.coord.col && cur.Value.row == map.BossMapPoint.coord.row;
+    }
+
+    private string ResolveBossTitle(string bossIdEntry)
+    {
+        var encTitle = _loc.Encounter(bossIdEntry);
+        if (!string.IsNullOrEmpty(encTitle) && encTitle != bossIdEntry + ".title")
+            return encTitle;
+        var monsterKey = bossIdEntry.EndsWith("_BOSS") ? bossIdEntry[..^5] : bossIdEntry;
+        if (monsterKey == "THE_KIN") monsterKey = "KIN_PRIEST";
+        return _loc.Monster(monsterKey);
+    }
+
     private Dictionary<string, object?> DoProceed(Player player)
     {
         Log("Proceeding");
@@ -3892,6 +3911,12 @@ public class RunSimulator
         {
             if (combatRoom.IsPreFinished || !CombatManager.Instance.IsInProgress)
             {
+                if (IsAtFirstOfDoubleBoss())
+                {
+                    Log("First of Double Boss defeated (proceed), returning to map for second boss");
+                    ForceToMap();
+                    return MapSelectState();
+                }
                 return AdvanceAfterBossDefeat();
             }
         }
@@ -4787,9 +4812,17 @@ public class RunSimulator
         _pendingRewards = null;
         _rewardsProcessed = true;
 
-        // Boss → next act (Act 2/3 Ancient) OR Act 3 Boss → TheArchitect epilogue
+        // Boss → if this Act has a SecondBoss (A10+ Act 3 Double Boss) and we just defeated
+        // the first boss, return to the map so the player enters SecondBossMapPoint;
+        // otherwise advance to next Act (Act 2/3 Ancient) OR Act 3 Boss → TheArchitect epilogue.
         if (combatRoom.RoomType == RoomType.Boss)
         {
+            if (IsAtFirstOfDoubleBoss())
+            {
+                Log("First of Double Boss defeated, returning to map for second boss");
+                ForceToMap();
+                return MapSelectState();
+            }
             return AdvanceAfterBossDefeat();
         }
 
@@ -5778,19 +5811,27 @@ public class RunSimulator
             ["ascension"] = _runState.AscensionLevel,
         };
 
-        // Boss encounter info — use BossEncounter?.Id?.Entry
+        // Boss encounter info — use BossEncounter / SecondBossEncounter from Act (only present when Act has Double Boss)
         try
         {
             var bossIdEntry = _runState.Act?.BossEncounter?.Id?.Entry;
             if (!string.IsNullOrEmpty(bossIdEntry))
             {
-                var monsterKey = bossIdEntry.EndsWith("_BOSS") ? bossIdEntry[..^5] : bossIdEntry;
-                // Handle special mappings
-                if (monsterKey == "THE_KIN") monsterKey = "KIN_PRIEST";
                 ctx["boss"] = new Dictionary<string, object?>
                 {
                     ["id"] = bossIdEntry,
-                    ["name"] = _loc.Monster(monsterKey),
+                    ["name"] = ResolveBossTitle(bossIdEntry),
+                };
+            }
+            var secondBossIdEntry = (_runState.Act?.HasSecondBoss == true)
+                ? _runState.Act.SecondBossEncounter?.Id?.Entry
+                : null;
+            if (!string.IsNullOrEmpty(secondBossIdEntry))
+            {
+                ctx["second_boss"] = new Dictionary<string, object?>
+                {
+                    ["id"] = secondBossIdEntry,
+                    ["name"] = ResolveBossTitle(secondBossIdEntry),
                 };
             }
         }
@@ -6991,29 +7032,67 @@ public class RunSimulator
                 rows.Add(rowNodes);
         }
 
-        // Boss node
+        // Boss node (preserve children/visited/current so Double Boss edge Boss1 -> Boss2 renders)
+        var bossVisited = visited?.Any(v => v.col == map.BossMapPoint.coord.col && v.row == map.BossMapPoint.coord.row) ?? false;
+        var bossCurrent = currentCoord.HasValue &&
+            currentCoord.Value.col == map.BossMapPoint.coord.col && currentCoord.Value.row == map.BossMapPoint.coord.row;
+        var bossChildren = map.BossMapPoint.Children?.Select(ch => new Dictionary<string, object?>
+        {
+            ["col"] = (int)ch.coord.col,
+            ["row"] = (int)ch.coord.row,
+        }).ToList();
+
         var bossNode = new Dictionary<string, object?>
         {
             ["col"] = (int)map.BossMapPoint.coord.col,
             ["row"] = (int)map.BossMapPoint.coord.row,
             ["type"] = map.BossMapPoint.PointType.ToString(),
+            ["children"] = bossChildren,
+            ["visited"] = bossVisited,
+            ["current"] = bossCurrent,
         };
 
-        // Add boss name/id — use BossEncounter?.Id?.Entry
         try
         {
             var bossIdEntry = _runState.Act?.BossEncounter?.Id?.Entry;
             if (!string.IsNullOrEmpty(bossIdEntry))
             {
-                var monsterKey = bossIdEntry.EndsWith("_BOSS") ? bossIdEntry[..^5] : bossIdEntry;
-                if (monsterKey == "THE_KIN") monsterKey = "KIN_PRIEST";
                 bossNode["id"] = bossIdEntry;
-                bossNode["name"] = _loc.Monster(monsterKey);
+                bossNode["name"] = ResolveBossTitle(bossIdEntry);
             }
         }
         catch { }
 
-        return new Dictionary<string, object?>
+        // Optional Second Boss node — ONLY populated when sts2.dll's map actually has SecondBossMapPoint (e.g. A10+ Act 3)
+        Dictionary<string, object?>? secondBossNode = null;
+        if (map.SecondBossMapPoint != null)
+        {
+            var sbPoint = map.SecondBossMapPoint;
+            var sbVisited = visited?.Any(v => v.col == sbPoint.coord.col && v.row == sbPoint.coord.row) ?? false;
+            var sbCurrent = currentCoord.HasValue &&
+                currentCoord.Value.col == sbPoint.coord.col && currentCoord.Value.row == sbPoint.coord.row;
+            secondBossNode = new Dictionary<string, object?>
+            {
+                ["col"] = (int)sbPoint.coord.col,
+                ["row"] = (int)sbPoint.coord.row,
+                ["type"] = sbPoint.PointType.ToString(),
+                ["children"] = new List<Dictionary<string, object?>>(),
+                ["visited"] = sbVisited,
+                ["current"] = sbCurrent,
+            };
+            try
+            {
+                var sbIdEntry = _runState.Act?.SecondBossEncounter?.Id?.Entry;
+                if (!string.IsNullOrEmpty(sbIdEntry))
+                {
+                    secondBossNode["id"] = sbIdEntry;
+                    secondBossNode["name"] = ResolveBossTitle(sbIdEntry);
+                }
+            }
+            catch { }
+        }
+
+        var mapResult = new Dictionary<string, object?>
         {
             ["type"] = "map",
             ["context"] = RunContext(),
@@ -7025,6 +7104,9 @@ public class RunSimulator
                 ["row"] = (int)currentCoord.Value.row,
             } : null,
         };
+        if (secondBossNode != null)
+            mapResult["second_boss"] = secondBossNode;
+        return mapResult;
     }
 
     public void CleanUp()

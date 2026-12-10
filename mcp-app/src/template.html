@@ -175,8 +175,14 @@ body{
 .foe-item{cursor:pointer;padding:0 3px;border-radius:2px}
 .foe-item.tgt{background:color-mix(in srgb,var(--orange) 12%,transparent);border-bottom:1px solid var(--orange)}
 .foe-item.kill-hover{background:color-mix(in srgb,var(--red) 18%,transparent);outline:1px solid color-mix(in srgb,var(--red) 60%,transparent)}
+.optline.locked{opacity:.45;cursor:not-allowed}
+.optline.locked:hover{background:transparent}
 .potion{cursor:pointer;color:var(--purple);border-bottom:1px dashed transparent;padding:0 2px}
 .potion:hover{border-bottom-color:var(--purple)}
+.potion.potion-off{opacity:.45;cursor:not-allowed;color:var(--dim)}
+.potion.potion-off:hover{border-bottom-color:transparent}
+.inc-safe{color:var(--green);font-size:11px;margin-left:6px}
+.inc-dmg{color:var(--red);font-size:11px;margin-left:6px;font-weight:600}
 .bar{letter-spacing:.5px}
 .bar-poison{color:#34d399}
 .bar-doom{color:#c084fc}

@@ -228,10 +228,15 @@ public class RunSimulator
     // Keep their task until the whole continuation finishes, not just the first prompt.
     private Task? _pendingEventOptionTask;
     private bool _combatTurnTimedOut;
+    private bool _combatHandlersRegistered;
 
     // Pending rewards for card selection (populated after combat, before proceeding)
     private List<Reward>? _pendingRewards;
     private CardReward? _pendingCardReward;
+    private readonly Queue<CardReward> _pendingCardRewardQueue = new();
+    private List<CardRewardAlternative> _pendingCardAlternatives = new();
+    private readonly List<PotionReward> _pendingPotionRewards = new();
+    private List<Dictionary<string, object?>>? _lastTreasureLoot;
     private bool _rewardsProcessed;
     private int _goldBeforeCombat;
     private int _lastKnownHp;
@@ -245,6 +250,8 @@ public class RunSimulator
     {
         try
         {
+            if (_runState != null)
+                CleanUp();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
 
@@ -402,6 +409,8 @@ public class RunSimulator
     {
         try
         {
+            if (_runState != null)
+                CleanUp();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
 
@@ -464,9 +473,15 @@ public class RunSimulator
             RunManager.Instance.Launch();
             Log("Run launched");
 
-            // Register event handlers for combat turn transitions
-            CombatManager.Instance.TurnStarted += _ => _turnStarted.Set();
-            CombatManager.Instance.CombatEnded += _ => _combatEnded.Set();
+            // Register event handlers for combat turn transitions (once per process)
+            if (!_combatHandlersRegistered)
+            {
+                CombatManager.Instance.TurnStarted += _ => _turnStarted.Set();
+                CombatManager.Instance.CombatEnded += _ => _combatEnded.Set();
+                _combatHandlersRegistered = true;
+            }
+            _turnStarted.Reset();
+            _combatEnded.Reset();
 
             // Finalize starting relics
             RunManager.Instance.FinalizeStartingRelics().GetAwaiter().GetResult();
@@ -532,7 +547,11 @@ public class RunSimulator
                         var id = rEl.GetString();
                         if (id == null) continue;
                         var model = ModelDb.GetById<RelicModel>(new ModelId("RELIC", id));
-                        if (model != null) list.Add(model.ToMutable());
+                        if (model != null)
+                        {
+                            var mut = model.ToMutable();
+                            player.AddRelicInternal(mut, -1, silent: true);
+                        }
                     }
                 }
             }
@@ -601,6 +620,14 @@ public class RunSimulator
         {
             if (_runState == null) return Error("No run in progress");
             var runState = _runState;
+            _rewardsProcessed = false;
+            _pendingCardReward = null;
+            _pendingCardRewardQueue.Clear();
+            _pendingCardAlternatives.Clear();
+            _pendingPotionRewards.Clear();
+            _pendingRewards = null;
+            _lastCollectedRewards = null;
+            _lastTreasureLoot = null;
             Log($"EnterRoom: type={roomType} encounter={encounter} event={eventId}");
 
             AbstractRoom room;
@@ -2239,6 +2266,8 @@ public class RunSimulator
     {
         try
         {
+            if (_runState != null)
+                CleanUp();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
 
@@ -2639,6 +2668,12 @@ public class RunSimulator
                     return DoSelectCardReward(player, args);
                 case "skip_card_reward":
                     return DoSkipCardReward(player);
+                case "select_card_reward_alternative":
+                    return DoSelectCardRewardAlternative(player, args);
+                case "claim_pending_potion":
+                    return DoClaimPendingPotion(player, args);
+                case "skip_pending_potions":
+                    return DoSkipPendingPotions(player);
                 case "buy_card":
                     return DoBuyCard(player, args);
                 case "buy_relic":
@@ -2681,6 +2716,9 @@ public class RunSimulator
         // Reset tracking for new room
         _rewardsProcessed = false;
         _pendingCardReward = null;
+        _pendingCardRewardQueue.Clear();
+        _pendingCardAlternatives.Clear();
+        _pendingPotionRewards.Clear();
         _pendingRewards = null;
         _lastKnownHp = player.Creature?.CurrentHp ?? 0;
 
@@ -2861,9 +2899,57 @@ public class RunSimulator
         return DetectDecisionPoint();
     }
 
+    private void AdvancePendingCardReward()
+    {
+        _pendingCardAlternatives.Clear();
+        _pendingCardReward = _pendingCardRewardQueue.Count > 0 ? _pendingCardRewardQueue.Dequeue() : null;
+    }
+
+    private List<Dictionary<string, object?>> ExportCardRewardAlternatives(IReadOnlyList<CardRewardAlternative>? alts)
+    {
+        var list = new List<Dictionary<string, object?>>();
+        if (alts == null) return list;
+        for (int i = 0; i < alts.Count; i++)
+        {
+            var a = alts[i];
+            var key = "OPTION_" + a.OptionId.ToUpperInvariant() + ".name";
+            var title = _loc.Bilingual("card_reward_ui", key);
+            if (string.IsNullOrEmpty(title) || title == key) title = a.OptionId;
+            list.Add(new Dictionary<string, object?>
+            {
+                ["index"] = i,
+                ["option_id"] = a.OptionId,
+                ["title"] = title,
+                ["completes_reward"] = a.AfterSelected != MegaCrit.Sts2.Core.Entities.Rewards.PostAlternateCardRewardAction.DoNothing,
+            });
+        }
+        return list;
+    }
+
+    private bool RunBackgroundWithSelectionYield(Func<Task> work, string label)
+    {
+        var task = Task.Run(work);
+        for (int i = 0; i < 120; i++)
+        {
+            _syncCtx.Pump();
+            if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
+            {
+                Log($"{label}: yielded for pending player selection");
+                return true;
+            }
+            if (task.IsCompleted) break;
+            Thread.Sleep(10);
+        }
+        if (!task.IsCompleted) task.Wait(2500);
+        _syncCtx.Pump();
+        WaitForActionExecutor();
+        if (task.IsFaulted && task.Exception != null)
+            Log($"{label} faulted: {task.Exception.GetBaseException().Message}");
+        return _cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null;
+    }
+
     private Dictionary<string, object?> DoSelectCardReward(Player player, Dictionary<string, object?>? args)
     {
-        // Handle event-triggered card reward (blocking GetSelectedCardReward)
         if (_cardSelector.HasPendingReward)
         {
             if (args == null || !args.ContainsKey("card_index"))
@@ -2890,7 +2976,6 @@ public class RunSimulator
         var card = cards[cardIndex];
         Log($"Selected card reward: {card.GetType().Name}");
 
-        // Add card to deck
         try
         {
             MegaCrit.Sts2.Core.Commands.CardPileCmd
@@ -2901,8 +2986,7 @@ public class RunSimulator
         }
         catch (Exception ex) { Log($"Add card to deck: {ex.Message}"); }
 
-        _pendingCardReward = null;
-        // Check if more rewards pending
+        AdvancePendingCardReward();
         return DetectDecisionPoint();
     }
 
@@ -2920,9 +3004,104 @@ public class RunSimulator
         if (_pendingCardReward != null)
         {
             Log("Skipping card reward");
-            _pendingCardReward.OnSkipped();
-            _pendingCardReward = null;
+            try { _pendingCardReward.OnSkipped(); } catch { }
+            AdvancePendingCardReward();
+            return DetectDecisionPoint();
         }
+        if (_pendingPotionRewards.Count > 0)
+        {
+            _pendingPotionRewards.Clear();
+            return DetectDecisionPoint();
+        }
+        return DetectDecisionPoint();
+    }
+
+    private Dictionary<string, object?> DoSelectCardRewardAlternative(Player player, Dictionary<string, object?>? args)
+    {
+        int altIdx = -1;
+        string? optId = null;
+        if (args != null)
+        {
+            if (args.TryGetValue("index", out var iv) && iv != null) altIdx = Convert.ToInt32(iv);
+            else if (args.TryGetValue("alt_index", out var aiv) && aiv != null) altIdx = Convert.ToInt32(aiv);
+            if (args.TryGetValue("option_id", out var ov) && ov != null) optId = ov.ToString();
+        }
+
+        if (_cardSelector.HasPendingReward)
+        {
+            var evAlts = _cardSelector.PendingRewardAlternatives;
+            if (evAlts == null || evAlts.Count == 0)
+                return Error("No card reward alternatives available");
+            if (altIdx < 0 && !string.IsNullOrEmpty(optId))
+                altIdx = evAlts.FindIndex(a => string.Equals(a.OptionId, optId, StringComparison.OrdinalIgnoreCase));
+            if (altIdx < 0 || altIdx >= evAlts.Count)
+                return Error($"Invalid alternative index {altIdx}");
+            Log($"Resolving event card reward alternative: {evAlts[altIdx].OptionId}");
+            _cardSelector.ResolveRewardAlternative(altIdx);
+            Thread.Sleep(60);
+            _syncCtx.Pump();
+            WaitForActionExecutor();
+            return DetectDecisionPoint();
+        }
+
+        if (_pendingCardReward == null || _pendingCardAlternatives.Count == 0)
+            return Error("No card reward alternatives available");
+
+        if (altIdx < 0 && !string.IsNullOrEmpty(optId))
+            altIdx = _pendingCardAlternatives.FindIndex(a => string.Equals(a.OptionId, optId, StringComparison.OrdinalIgnoreCase));
+        if (altIdx < 0 || altIdx >= _pendingCardAlternatives.Count)
+            return Error($"Invalid alternative index {altIdx}");
+
+        var alt = _pendingCardAlternatives[altIdx];
+        Log($"Selecting card reward alternative: {alt.OptionId} (after={alt.AfterSelected})");
+        RunBackgroundWithSelectionYield(() => alt.OnSelect(), $"CardRewardAlt:{alt.OptionId}");
+
+        if (alt.AfterSelected != MegaCrit.Sts2.Core.Entities.Rewards.PostAlternateCardRewardAction.DoNothing)
+        {
+            AdvancePendingCardReward();
+        }
+        else
+        {
+            _pendingCardAlternatives = CardRewardAlternative.Generate(_pendingCardReward)
+                .Where(a => !string.Equals(a.OptionId, "Skip", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        return DetectDecisionPoint();
+    }
+
+    private Dictionary<string, object?> DoClaimPendingPotion(Player player, Dictionary<string, object?>? args)
+    {
+        if (_pendingPotionRewards.Count == 0)
+            return Error("当前没有待领取的药水");
+        if (!player.HasOpenPotionSlots)
+            return Error("药水栏已满，请先点击 × 丢弃或饮用一瓶旧药水后再领取");
+
+        int idx = 0;
+        if (args != null && args.TryGetValue("potion_index", out var pv) && pv != null)
+            idx = Convert.ToInt32(pv);
+        else if (args != null && args.TryGetValue("index", out var iv) && iv != null)
+            idx = Convert.ToInt32(iv);
+        if (idx < 0 || idx >= _pendingPotionRewards.Count)
+            return Error($"Invalid pending potion index {idx}");
+
+        var pr = _pendingPotionRewards[idx];
+        try
+        {
+            pr.SelectUnsynchronized().GetAwaiter().GetResult();
+            _syncCtx.Pump();
+            _pendingPotionRewards.RemoveAt(idx);
+        }
+        catch (Exception ex)
+        {
+            return Error($"领取药水失败: {ex.Message}");
+        }
+        return DetectDecisionPoint();
+    }
+
+    private Dictionary<string, object?> DoSkipPendingPotions(Player player)
+    {
+        _pendingPotionRewards.Clear();
         return DetectDecisionPoint();
     }
 
@@ -3159,6 +3338,12 @@ public class RunSimulator
         var potion = potionsList[idx];
         if (potion == null) return Error($"No potion at index {idx}");
 
+        // Enforce PotionUsage rules cleanly so out-of-combat clicks NEVER destroy CombatOnly potions
+        if (potion.Usage == MegaCrit.Sts2.Core.Entities.Potions.PotionUsage.Automatic)
+            return Error($"「{_loc.Potion(potion.Id.Entry)}」为自动触发药水，不可手动饮用");
+        if (!CombatManager.Instance.IsInProgress && potion.Usage != MegaCrit.Sts2.Core.Entities.Potions.PotionUsage.AnyTime)
+            return Error($"「{_loc.Potion(potion.Id.Entry)}」仅限战斗中使用");
+
         // Determine target based on potion's TargetType first, then fall back to target_index
         Creature? target = null;
         var potionTargetType = potion.TargetType;
@@ -3209,21 +3394,18 @@ public class RunSimulator
             if (_cardSelector.HasPending || _cardSelector.HasPendingReward)
                 return DetectDecisionPoint();
 
-            // Verify potion was consumed
+            // Never destroy the potion silently if the engine refused to consume it
             var afterPotions = player.Potions?.ToList() ?? new();
             if (afterPotions.Contains(potion))
             {
-                // Potion wasn't consumed — manually discard it
-                Log("Potion not consumed by action, manually discarding");
-                MegaCrit.Sts2.Core.Commands.PotionCmd.Discard(potion).GetAwaiter().GetResult();
-                _syncCtx.Pump();
+                Log($"Potion {potion.Id.Entry} was not consumed by engine action; preserving potion");
+                return Error($"当前时机无法使用「{_loc.Potion(potion.Id.Entry)}」");
             }
         }
         catch (Exception ex)
         {
             Log($"Use potion failed: {ex.Message}");
-            // Try manual discard as fallback
-            try { MegaCrit.Sts2.Core.Commands.PotionCmd.Discard(potion).GetAwaiter().GetResult(); } catch { }
+            return Error($"使用药水失败: {ex.Message}");
         }
 
         return DetectDecisionPoint();
@@ -3256,19 +3438,24 @@ public class RunSimulator
         // Dispatch based on ROOM TYPE (not event state) to avoid cross-contamination
         if (_runState?.CurrentRoom is RestSiteRoom restSiteRoom)
         {
-            Log($"Rest site: choosing option {optionIndex}");
+            var restOpts = restSiteRoom.Options;
+            if (restOpts == null || optionIndex < 0 || optionIndex >= restOpts.Count)
+                return Error($"Invalid rest site option index {optionIndex}");
+            if (!restOpts[optionIndex].IsEnabled)
+                return Error("该休息处选项当前不可用");
+
+            Log($"Rest site: choosing option {optionIndex} ({restOpts[optionIndex].OptionId})");
             try
             {
-                // Run on background thread so Smith card selection can pause
                 var task = Task.Run(() => RunManager.Instance.RestSiteSynchronizer.ChooseLocalOption(optionIndex));
                 for (int i = 0; i < 100; i++)
                 {
                     _syncCtx.Pump();
-                    if (_cardSelector.HasPending) break;
+                    if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null) break;
                     if (task.IsCompleted) break;
                     Thread.Sleep(10);
                 }
-                if (_cardSelector.HasPending)
+                if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
                 {
                     WaitForActionExecutor();
                     return DetectDecisionPoint();
@@ -3281,12 +3468,9 @@ public class RunSimulator
                 Log($"Rest site ChooseLocalOption failed: {ex.Message}");
             }
 
-            // After non-Smith rest site options (HEAL, etc.), the options may not clear.
-            // Wait for the action to complete (heal/dig), then force transition to map.
-            if (!_cardSelector.HasPending)
+            if (!_cardSelector.HasPending && !_cardSelector.HasPendingReward && _pendingBundles == null)
             {
-                Log("Rest site: option chosen (non-Smith), waiting for action then forcing to map");
-                // Give the action time to complete (heal HP, dig for relic, etc.)
+                Log("Rest site: option chosen (non-prompt), waiting for action then forcing to map");
                 WaitForActionExecutor();
                 _syncCtx.Pump();
                 Thread.Sleep(200);
@@ -3296,12 +3480,8 @@ public class RunSimulator
                 return MapSelectState();
             }
         }
-        // For events — use EventSynchronizer
-        // Run Chosen() on a background thread so card selections can pause
         else if (_runState?.CurrentRoom is EventRoom)
         {
-            // A stale client choice must not start another option while the previous
-            // option is still awaiting a selection or finishing its effects.
             if (_pendingEventOptionTask != null)
                 return DetectDecisionPoint();
 
@@ -3312,8 +3492,8 @@ public class RunSimulator
                 var options = localEvent.CurrentOptions;
                 if (options != null && optionIndex >= 0 && optionIndex < options.Count)
                 {
-                    // DetectDecisionPoint waits for completion or the next external prompt.
-                    // The task remains tracked across select_cards / rewards / bundles.
+                    if (options[optionIndex].IsLocked)
+                        return Error("该事件选项已锁定，无法选择");
                     _pendingEventOptionTask = Task.Run(() => options[optionIndex].Chosen());
                 }
 
@@ -3413,6 +3593,34 @@ public class RunSimulator
         }
     }
 
+    private Dictionary<string, object?> AdvanceAfterBossDefeat()
+    {
+        if (_runState == null) return GameOverState(true);
+        bool isFinalAct = _runState.CurrentActIndex >= (_runState.Acts?.Count ?? 3) - 1;
+        Log(isFinalAct
+            ? $"Final boss defeated (Act {_runState.CurrentActIndex + 1}), entering TheArchitect epilogue"
+            : $"Boss defeated (Act {_runState.CurrentActIndex + 1}), entering next act");
+        try
+        {
+            RunManager.Instance.EnterNextAct().GetAwaiter().GetResult();
+            _syncCtx.Pump();
+            WaitForActionExecutor();
+            if (isFinalAct)
+            {
+                if (RunManager.Instance.IsGameOver) return GameOverState(true);
+                if (_runState.CurrentRoom is EventRoom) return DetectDecisionPoint();
+                return GameOverState(true);
+            }
+            EnterActAncientIfPresent();
+        }
+        catch (Exception ex)
+        {
+            Log($"AdvanceAfterBossDefeat: {ex.Message}");
+            if (isFinalAct) return GameOverState(true);
+        }
+        return DetectDecisionPoint();
+    }
+
     private Dictionary<string, object?> DoProceed(Player player)
     {
         Log("Proceeding");
@@ -3423,17 +3631,7 @@ public class RunSimulator
         {
             if (combatRoom.IsPreFinished || !CombatManager.Instance.IsInProgress)
             {
-                // Final act boss → victory (same rule as DetectPostCombatState, #81).
-                if (_runState != null && _runState.CurrentActIndex >= 2)
-                {
-                    Log($"Final boss defeated via Proceed (Act {_runState.CurrentActIndex + 1}), reporting victory");
-                    return GameOverState(true);
-                }
-                RunManager.Instance.EnterNextAct().GetAwaiter().GetResult();
-                _syncCtx.Pump();
-                WaitForActionExecutor();
-                EnterActAncientIfPresent();
-                return DetectDecisionPoint();
+                return AdvanceAfterBossDefeat();
             }
         }
 
@@ -3454,6 +3652,13 @@ public class RunSimulator
         WaitForEventOption();
 
         var player = _runState.Players[0];
+
+        // Check authoritative RunManager.OnEnded result BEFORE Creature.IsDead,
+        // because RunManager.WinRun() intentionally calls GuaranteeKillAllPlayers() after OnEnded(isVictory: true)!
+        if (LocPatches.RunEndedFlag)
+        {
+            return GameOverState(LocPatches.RunEndedVictory);
+        }
 
         // Check game over (death)
         if (player.Creature != null && player.Creature.IsDead)
@@ -3527,13 +3732,15 @@ public class RunSimulator
                 return rcard;
             }).ToList();
 
+            var evAlts = ExportCardRewardAlternatives(_cardSelector.PendingRewardAlternatives);
             return new Dictionary<string, object?>
             {
                 ["type"] = "decision",
                 ["decision"] = "card_reward",
                 ["context"] = RunContext(),
                 ["cards"] = cards,
-                ["can_skip"] = true,
+                ["alternatives"] = evAlts.Count > 0 ? evAlts : null,
+                ["can_skip"] = _cardSelector.PendingRewardCanSkip,
                 ["from_event"] = true,
                 ["player"] = PlayerSummary(_runState!.Players[0]),
             };
@@ -3570,6 +3777,41 @@ public class RunSimulator
                 return scard;
             }).ToList();
 
+            string? promptText = null;
+            var promptLoc = _cardSelector.PendingPromptLoc;
+            if (promptLoc != null)
+            {
+                try
+                {
+                    var localized = _loc.Bilingual(promptLoc.LocTable, promptLoc.LocEntryKey);
+                    if (!string.IsNullOrEmpty(localized) && localized != promptLoc.LocEntryKey)
+                    {
+                        var pVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["Amount"] = _cardSelector.PendingMaxSelect.ToString(),
+                            ["Min"] = _cardSelector.PendingMinSelect.ToString(),
+                            ["Max"] = _cardSelector.PendingMaxSelect.ToString(),
+                        };
+                        if (promptLoc.Variables != null)
+                        {
+                            foreach (var kv in promptLoc.Variables)
+                            {
+                                if (kv.Value is MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar dv)
+                                    pVars[kv.Key] = ((int)dv.BaseValue).ToString();
+                                else if (kv.Value != null)
+                                    pVars[kv.Key] = kv.Value.ToString() ?? "";
+                            }
+                        }
+                        foreach (var kv in pVars)
+                            localized = localized.Replace("{" + kv.Key + "}", kv.Value);
+                        promptText = localized;
+                    }
+                }
+                catch { }
+            }
+            if (string.IsNullOrEmpty(promptText) && !string.IsNullOrEmpty(_cardSelector.PendingPrompt))
+                promptText = _cardSelector.PendingPrompt;
+
             return new Dictionary<string, object?>
             {
                 ["type"] = "decision",
@@ -3578,12 +3820,14 @@ public class RunSimulator
                 ["cards"] = opts,
                 ["min_select"] = _cardSelector.PendingMinSelect,
                 ["max_select"] = _cardSelector.PendingMaxSelect,
+                ["can_skip"] = _cardSelector.PendingMinSelect == 0,
+                ["prompt"] = promptText,
                 ["player"] = PlayerSummary(player),
             };
         }
 
-        // Check if there's a pending card reward
-        if (_pendingCardReward != null)
+        // Check if there's a pending card reward or uncollected full-slot potion reward
+        if (_pendingCardReward != null || _pendingPotionRewards.Count > 0)
         {
             return CardRewardState(player, _runState.CurrentRoom as CombatRoom);
         }
@@ -3754,12 +3998,16 @@ public class RunSimulator
             }
         }
 
+        var treasureLootNow = _lastTreasureLoot;
+        _lastTreasureLoot = null;
+
         return new Dictionary<string, object?>
         {
             ["type"] = "decision",
             ["decision"] = "map_select",
             ["context"] = RunContext(),
             ["choices"] = choices,
+            ["treasure_loot"] = treasureLootNow,
             ["player"] = PlayerSummary(_runState!.Players[0]),
             ["act"] = _runState.CurrentActIndex + 1,
             ["act_name"] = _loc.Act(_runState.Act?.Id.Entry ?? "OVERGROWTH"),
@@ -4101,18 +4349,38 @@ public class RunSimulator
                 var rewards = rewardsSet.Rewards;
                 _syncCtx.Pump();
 
-                // Auto-collect gold and potions, but present card choices to agent
+                // Auto-collect gold & relics (safely yielding if a relic triggers card_select/reward),
+                // collect potions only if a slot is open (otherwise queue for manual discard+claim),
+                // and queue ALL CardRewards (e.g. PrayerWheel drops 2+ CardRewards!)
                 var cardRewards = new List<CardReward>();
                 var collected = new List<Dictionary<string, object?>>();
                 var relicsBefore = player.Relics?.Select(r => r.Id.Entry).ToList() ?? new List<string>();
                 var potionsBefore = player.Potions?.Where(p => p != null).Select(p => p.Id.Entry).ToList() ?? new List<string>();
+                bool yieldedByRelic = false;
                 foreach (var reward in rewards)
                 {
-                    if (reward is GoldReward || reward is MegaCrit.Sts2.Core.Rewards.RelicReward
-                        || reward is MegaCrit.Sts2.Core.Rewards.PotionReward)
+                    if (reward is GoldReward)
                     {
                         try { reward.SelectUnsynchronized().GetAwaiter().GetResult(); _syncCtx.Pump(); }
-                        catch (Exception ex) { Log($"Auto-collect reward: {ex.Message}"); }
+                        catch (Exception ex) { Log($"Auto-collect gold: {ex.Message}"); }
+                    }
+                    else if (reward is MegaCrit.Sts2.Core.Rewards.RelicReward)
+                    {
+                        if (RunBackgroundWithSelectionYield(() => reward.SelectUnsynchronized(), "PostCombatRelicReward"))
+                            yieldedByRelic = true;
+                    }
+                    else if (reward is MegaCrit.Sts2.Core.Rewards.PotionReward pr)
+                    {
+                        try { if (!pr.IsPopulated) pr.Populate(); } catch { }
+                        if (player.HasOpenPotionSlots)
+                        {
+                            try { pr.SelectUnsynchronized().GetAwaiter().GetResult(); _syncCtx.Pump(); }
+                            catch (Exception ex) { Log($"Auto-collect potion: {ex.Message}"); }
+                        }
+                        else
+                        {
+                            _pendingPotionRewards.Add(pr);
+                        }
                     }
                     else if (reward is CardReward cr)
                     {
@@ -4130,10 +4398,18 @@ public class RunSimulator
                     collected.Add(new Dictionary<string, object?> { ["kind"] = "potion", ["name"] = _loc.Potion(potionsAfter[pi]) });
                 _lastCollectedRewards = collected.Count > 0 ? collected : null;
 
-                if (cardRewards.Count > 0)
+                _pendingCardRewardQueue.Clear();
+                foreach (var cr in cardRewards) _pendingCardRewardQueue.Enqueue(cr);
+                AdvancePendingCardReward();
+                _pendingRewards = rewards;
+
+                if (yieldedByRelic)
                 {
-                    _pendingCardReward = cardRewards[0];
-                    _pendingRewards = rewards;
+                    return DetectDecisionPoint();
+                }
+
+                if (_pendingCardReward != null || _pendingPotionRewards.Count > 0)
+                {
                     return CardRewardState(player, combatRoom);
                 }
 
@@ -4142,32 +4418,24 @@ public class RunSimulator
             catch (Exception ex) { Log($"Generate rewards: {ex.Message}"); }
         }
 
+        // If additional queued card rewards or uncollected full-slot potions remain, keep presenting them
+        if (_pendingCardReward != null || _pendingCardRewardQueue.Count > 0 || _pendingPotionRewards.Count > 0)
+        {
+            if (_pendingCardReward == null && _pendingCardRewardQueue.Count > 0)
+                AdvancePendingCardReward();
+            return CardRewardState(player, combatRoom);
+        }
+
         // No more pending rewards — proceed
         _pendingCardReward = null;
+        _pendingCardAlternatives.Clear();
         _pendingRewards = null;
         _rewardsProcessed = true;
 
-        // Boss → next act, OR final victory after the last act's boss (#81). Act index is
-        // 0-based and STS2 has 3 acts (0/1/2); killing the Act-3 (index 2) boss has no next
-        // act — EnterNextAct NREs and DetectDecisionPoint falls through to an empty
-        // map_select. Report victory directly in that case.
+        // Boss → next act (Act 2/3 Ancient) OR Act 3 Boss → TheArchitect epilogue
         if (combatRoom.RoomType == RoomType.Boss)
         {
-            if (_runState != null && _runState.CurrentActIndex >= 2)
-            {
-                Log($"Final boss defeated (Act {_runState.CurrentActIndex + 1}), reporting victory");
-                return GameOverState(true);
-            }
-            Log("Boss defeated, entering next act");
-            try
-            {
-                RunManager.Instance.EnterNextAct().GetAwaiter().GetResult();
-                _syncCtx.Pump();
-                WaitForActionExecutor();
-                EnterActAncientIfPresent();
-            }
-            catch (Exception ex) { Log($"EnterNextAct: {ex.Message}"); }
-            return DetectDecisionPoint();
+            return AdvanceAfterBossDefeat();
         }
 
         // Normal → go to map
@@ -4177,31 +4445,59 @@ public class RunSimulator
 
     private Dictionary<string, object?> CardRewardState(Player player, CombatRoom? combatRoom)
     {
-        if (_pendingCardReward == null)
+        if (_pendingCardReward == null && _pendingCardRewardQueue.Count > 0)
+            AdvancePendingCardReward();
+
+        if (_pendingCardReward == null && _pendingPotionRewards.Count == 0)
             return DetectPostCombatState(player, combatRoom ?? (_runState?.CurrentRoom as CombatRoom)!);
 
-        var cards = _pendingCardReward.Cards.Select((c, i) =>
+        var cards = new List<Dictionary<string, object?>>();
+        var altsExport = new List<Dictionary<string, object?>>();
+        bool canSkip = true;
+
+        if (_pendingCardReward != null)
         {
-            var stats = new Dictionary<string, object?>();
-            try { foreach (var dv in c.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
-            var crkws = c.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
-            var crcard = new Dictionary<string, object?>
+            cards = _pendingCardReward.Cards.Select((c, i) =>
             {
-                ["index"] = i,
-                ["id"] = c.Id.ToString(),
-                ["name"] = _loc.Card(c.Id.Entry),
-                ["cost"] = c.EnergyCost?.GetResolved() ?? 0,
-                ["type"] = c.Type.ToString(),
-                ["rarity"] = c.Rarity.ToString(),
-                ["upgraded"] = c.IsUpgraded,
-                ["upgrade_level"] = c.CurrentUpgradeLevel,
-                ["description"] = _loc.Bilingual("cards", c.Id.Entry + ".description"),
-                ["stats"] = stats.Count > 0 ? stats : null,
-                ["keywords"] = crkws?.Count > 0 ? crkws : null,
-                ["after_upgrade"] = GetUpgradedInfo(c),
-            };
-            AttachCardExtras(crcard, c, false);
-            return crcard;
+                var stats = new Dictionary<string, object?>();
+                try { foreach (var dv in c.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
+                var crkws = c.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
+                var crcard = new Dictionary<string, object?>
+                {
+                    ["index"] = i,
+                    ["id"] = c.Id.ToString(),
+                    ["name"] = _loc.Card(c.Id.Entry),
+                    ["cost"] = c.EnergyCost?.GetResolved() ?? 0,
+                    ["type"] = c.Type.ToString(),
+                    ["rarity"] = c.Rarity.ToString(),
+                    ["upgraded"] = c.IsUpgraded,
+                    ["upgrade_level"] = c.CurrentUpgradeLevel,
+                    ["description"] = _loc.Bilingual("cards", c.Id.Entry + ".description"),
+                    ["stats"] = stats.Count > 0 ? stats : null,
+                    ["keywords"] = crkws?.Count > 0 ? crkws : null,
+                    ["after_upgrade"] = GetUpgradedInfo(c),
+                };
+                AttachCardExtras(crcard, c, false);
+                return crcard;
+            }).ToList();
+
+            try
+            {
+                _pendingCardAlternatives = CardRewardAlternative.Generate(_pendingCardReward)
+                    .Where(a => !string.Equals(a.OptionId, "Skip", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                altsExport = ExportCardRewardAlternatives(_pendingCardAlternatives);
+            }
+            catch { _pendingCardAlternatives.Clear(); }
+            canSkip = _pendingCardReward.CanSkip;
+        }
+
+        var pendingPots = _pendingPotionRewards.Select((pr, pi) =>
+        {
+            var pm = pr.Potion;
+            var d = pm != null ? ExportPotionPreview(pm) : new Dictionary<string, object?> { ["name"] = "药水" };
+            d["index"] = pi;
+            return d;
         }).ToList();
 
         var collectedNow = _lastCollectedRewards;
@@ -4213,7 +4509,10 @@ public class RunSimulator
             ["decision"] = "card_reward",
             ["context"] = RunContext(),
             ["cards"] = cards,
-            ["can_skip"] = _pendingCardReward.CanSkip,
+            ["alternatives"] = altsExport.Count > 0 ? altsExport : null,
+            ["pending_potions"] = pendingPots.Count > 0 ? pendingPots : null,
+            ["remaining_card_rewards"] = _pendingCardRewardQueue.Count,
+            ["can_skip"] = canSkip,
             ["gold_earned"] = _runState!.Players[0].Gold - _goldBeforeCombat,
             ["rewards_collected"] = collectedNow,
             ["player"] = PlayerSummary(_runState!.Players[0]),
@@ -4419,12 +4718,50 @@ public class RunSimulator
             return MapSelectState();
         }
 
-        var optionList = options.Select((opt, i) => new Dictionary<string, object?>
+        var optionList = options.Select((opt, i) =>
         {
-            ["index"] = i,
-            ["option_id"] = opt.OptionId,
-            ["name"] = opt.GetType().Name,
-            ["is_enabled"] = opt.IsEnabled,
+            string title = opt.OptionId;
+            try
+            {
+                var t = _loc.Bilingual(opt.Title.LocTable, opt.Title.LocEntryKey);
+                if (!string.IsNullOrEmpty(t) && t != opt.Title.LocEntryKey) title = t;
+            }
+            catch { }
+
+            string? desc = null;
+            var vars = new Dictionary<string, object?>();
+            try
+            {
+                var locDesc = opt.Description;
+                if (locDesc != null)
+                {
+                    var d = _loc.Bilingual(locDesc.LocTable, locDesc.LocEntryKey);
+                    if (!string.IsNullOrEmpty(d) && d != locDesc.LocEntryKey) desc = d;
+                    if (locDesc.Variables != null)
+                    {
+                        foreach (var kv in locDesc.Variables)
+                        {
+                            if (kv.Value is MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar dv)
+                                vars[kv.Key] = (int)dv.BaseValue;
+                            else if (kv.Value != null)
+                                vars[kv.Key] = kv.Value.ToString();
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return new Dictionary<string, object?>
+            {
+                ["index"] = i,
+                ["option_id"] = opt.OptionId,
+                ["title"] = title,
+                ["name"] = title,
+                ["description"] = desc,
+                ["vars"] = vars.Count > 0 ? vars : null,
+                ["is_enabled"] = opt.IsEnabled,
+                ["is_locked"] = !opt.IsEnabled,
+            };
         }).ToList();
 
         return new Dictionary<string, object?>
@@ -4550,15 +4887,16 @@ public class RunSimulator
         // one was already occurring!" (issue #56). Auto-pick the first offered relic: PickRelicLocally
         // enqueues a PickRelicAction whose execution awards the relic and ends the session
         // (OnPicked -> EndRelicVoting). An empty offer is closed with CompleteWithNoRelics.
+        var treasurePlayer = _runState?.Players?[0];
+        int goldBeforeTreasure = treasurePlayer?.Gold ?? 0;
+        var treasureLoot = new List<Dictionary<string, object?>>();
+        bool treasureYielded = false;
+
         try
         {
             var relicSync = RunManager.Instance.TreasureRoomRelicSynchronizer;
             if (relicSync?.CurrentRelics != null)
             {
-                // The actual relic grant normally lives in the UI node's RelicsAwarded handler
-                // (RelicCmd.Obtain per result), which is absent in headless. Capture the awarded
-                // results, then grant them ourselves after the pick resolves (granting inside the
-                // event — mid action-execution — risks re-entrancy).
                 List<MegaCrit.Sts2.Core.Entities.TreasureRelicPicking.RelicPickingResult>? awarded = null;
                 Action<List<MegaCrit.Sts2.Core.Entities.TreasureRelicPicking.RelicPickingResult>, bool> capture = (r, _x) => awarded = r;
                 relicSync.RelicsAwarded += capture;
@@ -4584,29 +4922,26 @@ public class RunSimulator
                     foreach (var res in awarded)
                     {
                         if (res.relic != null && res.player != null)
-                            RelicCmd.Obtain(res.relic.ToMutable(), res.player).GetAwaiter().GetResult();
+                        {
+                            var rName = _loc.Relic(res.relic.Id.Entry);
+                            treasureLoot.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "relic",
+                                ["id"] = res.relic.Id.Entry,
+                                ["name"] = rName,
+                                ["description"] = _loc.Bilingual("relics", res.relic.Id.Entry + ".description"),
+                            });
+                            if (RunBackgroundWithSelectionYield(() => RelicCmd.Obtain(res.relic.ToMutable(), res.player), $"TreasureRelic:{res.relic.Id.Entry}"))
+                                treasureYielded = true;
+                        }
                     }
-                    _syncCtx.Pump();
-                    WaitForActionExecutor();
-                    _syncCtx.Pump();
                 }
             }
         }
         catch (Exception ex) { Log($"Treasure relic pick: {ex.Message}"); }
 
-        try
+        if (!treasureYielded)
         {
-            treasureRoom.DoNormalRewards().GetAwaiter().GetResult();
-            _syncCtx.Pump();
-            treasureRoom.DoExtraRewardsIfNeeded().GetAwaiter().GetResult();
-            _syncCtx.Pump();
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("relic picking session"))
-        {
-            // BUG-013: Relic session conflict — wait for pending session then retry
-            Log($"Relic session conflict, waiting and retrying: {ex.Message}");
-            WaitForActionExecutor();
-            _syncCtx.Pump();
             try
             {
                 treasureRoom.DoNormalRewards().GetAwaiter().GetResult();
@@ -4614,9 +4949,30 @@ public class RunSimulator
                 treasureRoom.DoExtraRewardsIfNeeded().GetAwaiter().GetResult();
                 _syncCtx.Pump();
             }
-            catch (Exception retryEx) { Log($"Treasure rewards retry failed: {retryEx.Message}"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("relic picking session"))
+            {
+                Log($"Relic session conflict, waiting and retrying: {ex.Message}");
+                WaitForActionExecutor();
+                _syncCtx.Pump();
+                try
+                {
+                    treasureRoom.DoNormalRewards().GetAwaiter().GetResult();
+                    _syncCtx.Pump();
+                    treasureRoom.DoExtraRewardsIfNeeded().GetAwaiter().GetResult();
+                    _syncCtx.Pump();
+                }
+                catch (Exception retryEx) { Log($"Treasure rewards retry failed: {retryEx.Message}"); }
+            }
+            catch (Exception ex) { Log($"Treasure rewards: {ex.Message}"); }
         }
-        catch (Exception ex) { Log($"Treasure rewards: {ex.Message}"); }
+
+        int treasureGold = (treasurePlayer?.Gold ?? goldBeforeTreasure) - goldBeforeTreasure;
+        if (treasureGold > 0)
+            treasureLoot.Add(new Dictionary<string, object?> { ["kind"] = "gold", ["amount"] = treasureGold });
+        _lastTreasureLoot = treasureLoot.Count > 0 ? treasureLoot : null;
+
+        if (treasureYielded || _cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
+            return DetectDecisionPoint();
 
         ForceToMap();
         return MapSelectState();
@@ -4821,6 +5177,7 @@ public class RunSimulator
                     ["description"] = _loc.Bilingual("potions", p.Id.Entry + ".description"),
                     ["vars"] = pvars.Count > 0 ? pvars : null,
                     ["target_type"] = p.TargetType.ToString(),
+                    ["usage"] = p.Usage.ToString(),
                 };
             }).Where(x => x != null).ToList(),
             ["deck_size"] = player.Deck?.Cards?.Count(c => c != null) ?? 0,
@@ -5138,10 +5495,12 @@ public class RunSimulator
     internal class HeadlessCardSelector : MegaCrit.Sts2.Core.TestSupport.ICardSelector
     {
         // Pending card selection — set by game engine, read by main loop
+        public static LocString? CapturedPromptLoc;
         public List<CardModel>? PendingOptions { get; private set; }
         public int PendingMinSelect { get; private set; }
         public int PendingMaxSelect { get; private set; }
         public string PendingPrompt { get; private set; } = "";
+        public LocString? PendingPromptLoc { get; private set; }
         private TaskCompletionSource<IEnumerable<CardModel>>? _pendingTcs;
 
         public bool HasPending => _pendingTcs != null && !_pendingTcs.Task.IsCompleted;
@@ -5161,6 +5520,8 @@ public class RunSimulator
             PendingOptions = optList;
             PendingMinSelect = minSelect;
             PendingMaxSelect = maxSelect;
+            PendingPromptLoc = CapturedPromptLoc;
+            CapturedPromptLoc = null;
             _pendingTcs = new TaskCompletionSource<IEnumerable<CardModel>>();
 
             Console.Error.WriteLine($"[SIM] Card selection pending: {optList.Count} options, select {minSelect}-{maxSelect}");
@@ -5173,6 +5534,7 @@ public class RunSimulator
         {
             var tcs = _pendingTcs;
             PendingOptions = null;
+            PendingPromptLoc = null;
             _pendingTcs = null;
             // Completing the task can immediately open another selection. Clear the
             // old prompt first so we cannot erase that new prompt on return.
@@ -5196,34 +5558,42 @@ public class RunSimulator
 
         // Pending card reward from events (GetSelectedCardReward blocks until resolved)
         public List<MegaCrit.Sts2.Core.Entities.Cards.CardCreationResult>? PendingRewardCards { get; private set; }
+        public List<CardRewardAlternative>? PendingRewardAlternatives { get; private set; }
+        public bool PendingRewardCanSkip { get; private set; } = true;
         private ManualResetEventSlim? _rewardWait;
         private int _rewardChoice = -1;
+        private int _rewardAltChoice = -1;
 
-        // NOTE: STS2 build 23372702 changed ICardSelector.GetSelectedCardReward to return
-        // a CardRewardSelection struct { CardModel card; CardRewardAlternative alternative }.
-        // CardReward.OnSelect interprets: alternative != null → pick that alternative
-        // (Skip/Reroll); else card != null → take that card; both null → skip (no card kept).
         public MegaCrit.Sts2.Core.TestSupport.CardRewardSelection GetSelectedCardReward(
             IReadOnlyList<MegaCrit.Sts2.Core.Entities.Cards.CardCreationResult> options,
             IReadOnlyList<CardRewardAlternative> alternatives)
         {
             if (options.Count == 0) return default;  // Skip
 
-            // Store pending and block until main loop resolves
             PendingRewardCards = options.ToList();
+            PendingRewardAlternatives = alternatives
+                .Where(a => !string.Equals(a.OptionId, "Skip", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            PendingRewardCanSkip = alternatives.Any(a => string.Equals(a.OptionId, "Skip", StringComparison.OrdinalIgnoreCase));
             _rewardChoice = -1;
+            _rewardAltChoice = -1;
             _rewardWait = new ManualResetEventSlim(false);
 
-            Console.Error.WriteLine($"[SIM] Card reward pending: {options.Count} cards (blocking)");
-            _rewardWait.Wait(TimeSpan.FromSeconds(300)); // Wait up to 5 min
+            Console.Error.WriteLine($"[SIM] Card reward pending: {options.Count} cards, {PendingRewardAlternatives.Count} alts (blocking)");
+            _rewardWait.Wait(TimeSpan.FromSeconds(300));
 
             var choice = _rewardChoice;
+            var altChoice = _rewardAltChoice;
+            var savedAlts = PendingRewardAlternatives;
             PendingRewardCards = null;
+            PendingRewardAlternatives = null;
             _rewardWait = null;
 
+            if (altChoice >= 0 && savedAlts != null && altChoice < savedAlts.Count)
+                return new MegaCrit.Sts2.Core.TestSupport.CardRewardSelection { alternative = savedAlts[altChoice] };
             if (choice >= 0 && choice < options.Count)
                 return new MegaCrit.Sts2.Core.TestSupport.CardRewardSelection { card = options[choice].Card };
-            return default;  // Skip (card=null, alternative=null)
+            return default;
         }
 
         public bool HasPendingReward => PendingRewardCards != null && _rewardWait is { IsSet: false };
@@ -5231,12 +5601,21 @@ public class RunSimulator
         public void ResolveReward(int index)
         {
             _rewardChoice = index;
+            _rewardAltChoice = -1;
+            _rewardWait?.Set();
+        }
+
+        public void ResolveRewardAlternative(int altIndex)
+        {
+            _rewardChoice = -1;
+            _rewardAltChoice = altIndex;
             _rewardWait?.Set();
         }
 
         public void SkipReward()
         {
             _rewardChoice = -1;
+            _rewardAltChoice = -1;
             _rewardWait?.Set();
         }
     }
@@ -5467,6 +5846,83 @@ public class RunSimulator
             }
             catch (Exception ex) { Console.Error.WriteLine($"[WARN] Bundle patch: {ex.Message}"); }
 
+            // Capture CardSelectorPrefs.Prompt on CardSelectCmd.From* so card_select exports official prompts
+            try
+            {
+                var prefsPrefix = typeof(LocPatches).GetMethod(nameof(LocPatches.CardSelectPrefsPrefix),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                var handUpPrefix = typeof(LocPatches).GetMethod(nameof(LocPatches.FromHandForUpgradePrefix),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                int patchedCount = 0;
+                foreach (var m in typeof(MegaCrit.Sts2.Core.Commands.CardSelectCmd).GetMethods(
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public))
+                {
+                    if (prefsPrefix != null && m.GetParameters().Any(p =>
+                        p.Name == "prefs" && p.ParameterType == typeof(MegaCrit.Sts2.Core.CardSelection.CardSelectorPrefs)))
+                    {
+                        harmony.Patch(m, new HarmonyMethod(prefsPrefix));
+                        patchedCount++;
+                    }
+                    else if (handUpPrefix != null && m.Name == "FromHandForUpgrade")
+                    {
+                        harmony.Patch(m, new HarmonyMethod(handUpPrefix));
+                        patchedCount++;
+                    }
+                }
+                if (patchedCount > 0)
+                    Console.Error.WriteLine($"[INFO] Patched {patchedCount} CardSelectCmd prompt capture hooks");
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[WARN] CardSelectCmd prompt patch: {ex.Message}"); }
+
+            // Track authoritative victory/defeat from RunManager.OnEnded(bool isVictory)
+            // (WinRun() calls GuaranteeKillAllPlayers() right after OnEnded(true), so Creature.IsDead alone cannot distinguish victory!)
+            try
+            {
+                var onEnded = typeof(RunManager).GetMethod("OnEnded",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+                var onEndedPrefix = typeof(LocPatches).GetMethod(nameof(LocPatches.RunManagerOnEndedPrefix),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                if (onEnded != null && onEndedPrefix != null)
+                {
+                    harmony.Patch(onEnded, new HarmonyMethod(onEndedPrefix));
+                    Console.Error.WriteLine("[INFO] Patched RunManager.OnEnded (victory/defeat tracking)");
+                }
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[WARN] RunManager.OnEnded patch: {ex.Message}"); }
+
+            // Stub NDebugAudioManager.Instance + Play/Stop so events calling NDebugAudioManager.Instance.Play(...) don't NRE headless
+            try
+            {
+                var damType = typeof(MegaCrit.Sts2.Core.Audio.Debug.NDebugAudioManager);
+                var playPrefix = typeof(LocPatches).GetMethod(nameof(LocPatches.DebugAudioPlayPrefix),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                var noopPrefix = typeof(LocPatches).GetMethod(nameof(LocPatches.NoOpPrefix),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                int patchedAudio = 0;
+                foreach (var m in damType.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public))
+                {
+                    if (m.Name == "Play" && playPrefix != null)
+                    {
+                        harmony.Patch(m, new HarmonyMethod(playPrefix));
+                        patchedAudio++;
+                    }
+                    else if ((m.Name == "Stop" || m.Name == "StopAll") && noopPrefix != null)
+                    {
+                        harmony.Patch(m, new HarmonyMethod(noopPrefix));
+                    }
+                }
+                if (patchedAudio > 0)
+                {
+                    var instField = damType.GetField("_instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                    if (instField != null && instField.GetValue(null) == null)
+                    {
+                        instField.SetValue(null, System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(damType));
+                    }
+                    Console.Error.WriteLine($"[INFO] Patched NDebugAudioManager.Play ({patchedAudio} overloads, headless no-op)");
+                }
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[WARN] NDebugAudioManager patch: {ex.Message}"); }
+
             // Patch Neutralize.OnPlay to avoid NullRef in DamageCmd.Attack().Execute()
             try
             {
@@ -5532,6 +5988,36 @@ public class RunSimulator
 
     internal static class LocPatches
     {
+        public static bool RunEndedFlag;
+        public static bool RunEndedVictory;
+
+        public static void RunManagerOnEndedPrefix(bool isVictory)
+        {
+            RunEndedFlag = true;
+            RunEndedVictory = isVictory;
+        }
+
+        public static bool DebugAudioPlayPrefix(ref int __result)
+        {
+            __result = 0;
+            return false;
+        }
+
+        public static bool NoOpPrefix()
+        {
+            return false;
+        }
+
+        public static void CardSelectPrefsPrefix(MegaCrit.Sts2.Core.CardSelection.CardSelectorPrefs prefs)
+        {
+            RunSimulator.HeadlessCardSelector.CapturedPromptLoc = prefs.Prompt;
+        }
+
+        public static void FromHandForUpgradePrefix()
+        {
+            RunSimulator.HeadlessCardSelector.CapturedPromptLoc = new LocString("gameplay_ui", "CHOOSE_CARD_UPGRADE_HEADER");
+        }
+
         public static bool GetRawTextPrefix(LocTable __instance, string key, ref string __result)
         {
             // Return key as fallback "translation"
@@ -5731,6 +6217,18 @@ public class RunSimulator
                 RunManager.Instance.CleanUp(graceful: true);
             _runState = null;
             _combatTurnTimedOut = false;
+            _rewardsProcessed = false;
+            _pendingRewards = null;
+            _lastCollectedRewards = null;
+            _pendingCardReward = null;
+            _pendingCardRewardQueue.Clear();
+            _pendingCardAlternatives.Clear();
+            _pendingPotionRewards.Clear();
+            _lastTreasureLoot = null;
+            LocPatches.RunEndedFlag = false;
+            LocPatches.RunEndedVictory = false;
+            _turnStarted.Reset();
+            _combatEnded.Reset();
         }
         catch (Exception ex)
         {

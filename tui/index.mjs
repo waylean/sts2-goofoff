@@ -56,16 +56,80 @@ const stripRich = (s) =>
     .replace(/\s+/g, " ")
     .trim();
 
-function fillVars(text, vars) {
+function splitTopPipe(str) {
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "|" && depth === 0) { parts.push(str.slice(start, i)); start = i + 1; }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+
+function fillVars(text, vars, ctx) {
   const clean = stripRich(text);
-  if (!vars) return clean;
   const lower = {};
-  for (const [k, v] of Object.entries(vars)) lower[k.toLowerCase()] = v;
-  return clean.replace(/\{(\w+)(?::[^}]*)?\}/g, (m, k) => {
-    if (vars[k] != null) return vars[k];
-    const v = lower[k.toLowerCase()];
-    return v != null ? v : m;
-  });
+  if (vars) for (const [k, v] of Object.entries(vars)) lower[k.toLowerCase()] = v;
+  const getVal = (k) => (vars && vars[k] != null ? vars[k] : lower[k.toLowerCase()]);
+  const evalTpl = (s, depth = 0) => {
+    if (depth > 6 || !s || !s.includes("{")) return s;
+    let out = "", i = 0;
+    while (i < s.length) {
+      const open = s.indexOf("{", i);
+      if (open < 0) { out += s.slice(i); break; }
+      out += s.slice(i, open);
+      let d = 1, j = open + 1;
+      while (j < s.length && d > 0) { if (s[j] === "{") d++; else if (s[j] === "}") d--; j++; }
+      if (d !== 0) { out += s.slice(open); break; }
+      const inner = s.slice(open + 1, j - 1);
+      const colon = inner.indexOf(":");
+      const key = colon < 0 ? inner : inner.slice(0, colon);
+      const fmt = colon < 0 ? "" : inner.slice(colon + 1);
+      const val = getVal(key);
+      if (key === "IfUpgraded") {
+        const br = splitTopPipe(fmt.startsWith("show:") ? fmt.slice(5) : fmt);
+        out += evalTpl(ctx?.upgraded ? (br[0] || "") : (br[1] || ""), depth + 1);
+      } else if (key === "InCombat") {
+        const br = splitTopPipe(fmt.startsWith("show:") ? fmt.slice(5) : fmt);
+        out += evalTpl(ctx?.inCombat ? (br[0] || "") : (br[1] || ""), depth + 1);
+      } else if (fmt.startsWith("plural:")) {
+        const br = splitTopPipe(fmt.slice(7));
+        const pick = (Number(val) === 1 ? (br[0] || "") : (br[1] ?? br[0] ?? ""))
+          .replace(/\{\}/g, val != null ? String(val) : "");
+        out += evalTpl(pick, depth + 1);
+      } else if (fmt.startsWith("choose(")) {
+        const m = fmt.match(/^choose\(([^)]*)\):(.*)$/s);
+        if (m) {
+          const keys = m[1].split("|");
+          const br = splitTopPipe(m[2]);
+          const idx = val != null ? keys.findIndex((k) => String(val).toLowerCase() === k.toLowerCase()) : -1;
+          const pick = idx >= 0 ? (br[idx] || "") : (br[keys.length] ?? br[br.length - 1] ?? "");
+          out += evalTpl(pick, depth + 1);
+        } else out += val != null ? String(val) : s.slice(open, j);
+      } else if (fmt.startsWith("cond:")) {
+        const br = splitTopPipe(fmt.slice(5));
+        out += evalTpl(Boolean(val) && Number(val) !== 0 ? (br[0] || "") : (br[1] || ""), depth + 1);
+      } else if (fmt.startsWith("energyIcons")) {
+        const em = fmt.match(/energyIcons\((\d+)\)/);
+        const cnt = val != null ? val : (em ? em[1] : null);
+        out += cnt != null ? `${cnt}点能量` : "能量";
+      } else if (fmt.startsWith("starIcons")) {
+        const sm = fmt.match(/starIcons\((\d+)\)/);
+        const cnt = val != null ? val : (sm ? sm[1] : null);
+        out += cnt != null ? `${cnt}★` : "★";
+      } else if (val != null) {
+        out += String(val);
+      } else {
+        out += s.slice(open, j);
+      }
+      i = j;
+    }
+    return out;
+  };
+  return evalTpl(clean).replace(/\s{2,}/g, " ").trim();
 }
 
 function charWidth(ch) {

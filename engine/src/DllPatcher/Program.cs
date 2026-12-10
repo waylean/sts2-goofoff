@@ -70,6 +70,55 @@ foreach (var type in module.Types)
     }
 }
 
+// Patch 3: NGame headless screen-shake / hitstop VFX no-ops (prevents NRE when NGame.Instance == null,
+// e.g. DenseVegetation.Rest calling NGame.Instance.ScreenRumble without null-conditional operator)
+var vfxNoOpNames = new HashSet<string>(StringComparer.Ordinal)
+{
+    "ScreenShake", "ScreenRumble", "ScreenShakeTrauma", "DoHitStop",
+};
+static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> roots)
+{
+    foreach (var t in roots)
+    {
+        yield return t;
+        foreach (var nt in AllTypes(t.NestedTypes))
+            yield return nt;
+    }
+}
+foreach (var type in AllTypes(module.Types))
+{
+    if (type.FullName == "MegaCrit.Sts2.Core.Nodes.NGame")
+    {
+        foreach (var method in type.Methods)
+        {
+            if (vfxNoOpNames.Contains(method.Name) && method.Body != null)
+            {
+                var il = method.Body.GetILProcessor();
+                il.Body.Instructions.Clear();
+                il.Body.ExceptionHandlers.Clear();
+                il.Body.Variables.Clear();
+                il.Emit(OpCodes.Ret);
+                patches++;
+            }
+        }
+    }
+    foreach (var method in type.Methods)
+    {
+        if (method.Body == null) continue;
+        foreach (var instr in method.Body.Instructions)
+        {
+            if (instr.OpCode == OpCodes.Callvirt &&
+                instr.Operand is MethodReference mr &&
+                mr.DeclaringType?.FullName == "MegaCrit.Sts2.Core.Nodes.NGame" &&
+                vfxNoOpNames.Contains(mr.Name))
+            {
+                instr.OpCode = OpCodes.Call;
+                patches++;
+            }
+        }
+    }
+}
+
 var outPath = dllPath + ".patched";
 module.Write(outPath);
 module.Dispose();

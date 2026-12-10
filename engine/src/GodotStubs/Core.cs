@@ -15,6 +15,9 @@ public class GodotObject
         return new SignalAwaiter();
     }
 
+    public Error Connect(StringName signal, Callable callable, uint flags = 0) => Error.Ok;
+    public void Disconnect(StringName signal, Callable callable) { }
+
     // Bridge methods overridden in generated code
     protected virtual void SaveGodotObjectData(GodotSerializationInfo info) { }
     protected virtual void RestoreGodotObjectData(GodotSerializationInfo info) { }

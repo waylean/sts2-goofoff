@@ -405,16 +405,102 @@ function getNodePalette(type) {
   return table[type] || table.Monster;
 }
 
-function fillVars(text, vars) {
+function splitTopPipe(str) {
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "|" && depth === 0) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+
+function fillVars(text, vars, ctx) {
   const clean = stripRich(text);
-  if (!vars) return clean;
   const lower = {};
-  Object.keys(vars).forEach((k) => { lower[k.toLowerCase()] = vars[k]; });
-  return clean.replace(/\{(\w+)(?::[^}]*)?\}/g, (m, k) => {
-    if (vars[k] != null) return vars[k];
-    const v = lower[k.toLowerCase()];
-    return v != null ? v : m;
-  });
+  if (vars) Object.keys(vars).forEach((k) => { lower[k.toLowerCase()] = vars[k]; });
+  const getVal = (k) => {
+    if (vars && vars[k] != null) return vars[k];
+    const lk = k.toLowerCase();
+    return lower[lk] != null ? lower[lk] : undefined;
+  };
+  const isUpgraded = Boolean(ctx?.upgraded);
+  const inCombat = ctx?.inCombat != null ? Boolean(ctx.inCombat) : (S.st?.decision === "combat_play");
+
+  function evalTpl(s, depth = 0) {
+    if (depth > 6 || !s || !s.includes("{")) return s;
+    let out = "";
+    let i = 0;
+    while (i < s.length) {
+      const open = s.indexOf("{", i);
+      if (open < 0) { out += s.slice(i); break; }
+      out += s.slice(i, open);
+      let d = 1, j = open + 1;
+      while (j < s.length && d > 0) {
+        if (s[j] === "{") d++;
+        else if (s[j] === "}") d--;
+        j++;
+      }
+      if (d !== 0) { out += s.slice(open); break; }
+      const inner = s.slice(open + 1, j - 1);
+      const colon = inner.indexOf(":");
+      const key = colon < 0 ? inner : inner.slice(0, colon);
+      const fmt = colon < 0 ? "" : inner.slice(colon + 1);
+      const val = getVal(key);
+
+      if (key === "IfUpgraded") {
+        const body = fmt.startsWith("show:") ? fmt.slice(5) : fmt;
+        const br = splitTopPipe(body);
+        out += evalTpl(isUpgraded ? (br[0] || "") : (br[1] || ""), depth + 1);
+      } else if (key === "InCombat") {
+        const body = fmt.startsWith("show:") ? fmt.slice(5) : fmt;
+        const br = splitTopPipe(body);
+        out += evalTpl(inCombat ? (br[0] || "") : (br[1] || ""), depth + 1);
+      } else if (fmt.startsWith("plural:")) {
+        const br = splitTopPipe(fmt.slice(7));
+        const pick = (Number(val) === 1 ? (br[0] || "") : (br[1] ?? br[0] ?? ""))
+          .replace(/\{\}/g, val != null ? String(val) : "");
+        out += evalTpl(pick, depth + 1);
+      } else if (fmt.startsWith("choose(")) {
+        const m = fmt.match(/^choose\(([^)]*)\):(.*)$/s);
+        if (m) {
+          const keys = m[1].split("|");
+          const br = splitTopPipe(m[2]);
+          const idx = val != null ? keys.findIndex((k) => String(val).toLowerCase() === k.toLowerCase()) : -1;
+          const pick = idx >= 0 ? (br[idx] || "") : (br[keys.length] ?? br[br.length - 1] ?? "");
+          out += evalTpl(pick, depth + 1);
+        } else {
+          out += val != null ? String(val) : s.slice(open, j);
+        }
+      } else if (fmt.startsWith("cond:")) {
+        const br = splitTopPipe(fmt.slice(5));
+        const truthy = Boolean(val) && Number(val) !== 0;
+        out += evalTpl(truthy ? (br[0] || "") : (br[1] || ""), depth + 1);
+      } else if (fmt.startsWith("energyIcons")) {
+        const em = fmt.match(/energyIcons\((\d+)\)/);
+        const cnt = val != null ? val : (em ? em[1] : null);
+        out += cnt != null ? cnt + "点能量" : "能量";
+      } else if (fmt.startsWith("starIcons")) {
+        const sm = fmt.match(/starIcons\((\d+)\)/);
+        const cnt = val != null ? val : (sm ? sm[1] : null);
+        out += cnt != null ? cnt + "★" : "★";
+      } else if (val != null) {
+        out += String(val);
+      } else {
+        out += s.slice(open, j);
+      }
+      i = j;
+    }
+    return out;
+  }
+
+  return evalTpl(clean).replace(/\s{2,}/g, " ").trim();
 }
 
 function bar(cur, max, w = 8, extraCls = "") {
@@ -722,6 +808,22 @@ function renderPanel(st) {
     self += '  <span class="dim" style="cursor:help;border-bottom:1px dotted var(--dim2)" data-peek-piles="1" data-tip="<div class=\'tt\'>牌堆预测</div><div class=\'td\'>正在读取抽牌堆与洗牌顺序…</div>">r' + (st.round || 0) + " · " +
       (st.draw_pile_count || 0) + "/" + (st.discard_pile_count || 0) +
       (exCnt > 0 ? '/<span class="p">' + exCnt + "</span>" : "/0") + "</span>";
+    // 汇总本回合所有存活敌人的合计来袭伤害 vs 当前格挡
+    let totalInc = 0;
+    for (const en of enemies) {
+      if (!en || en.hp <= 0) continue;
+      for (const it of (en.intents || [])) {
+        if (it.total_damage != null) totalInc += it.total_damage;
+        else if (it.damage != null) totalInc += it.damage * (it.hits || 1);
+      }
+    }
+    if (totalInc > 0) {
+      const blk = p.block || 0;
+      const pierce = Math.max(0, totalInc - blk);
+      self += pierce === 0
+        ? '<span class="inc-safe">来袭' + totalInc + "(已全挡)</span>"
+        : '<span class="inc-dmg">来袭' + totalInc + "(穿防-" + pierce + ")</span>";
+    }
     if (st.player_powers && st.player_powers.length) self += " " + renderPowersHtml(st.player_powers);
   } else {
     self += '  <span class="y">' + (p.gold || 0) + "g</span>" +
@@ -797,14 +899,19 @@ function renderPanel(st) {
         esc(r.name) + (cntTxt ? '<span class="relic-cnt">' + esc(cntTxt) + "</span>" : "") + "</span>";
     }).join(" · ");
 
-  /* --- potion（悬停实时 RNG Peek + 丢弃按钮） --- */
+  /* --- potion（区分 CombatOnly/AnyTime/Automatic + 悬停实时 RNG Peek + 丢弃按钮） --- */
   const potions = p.potions || [];
   const maxPots = p.max_potion_slots || Math.max(potions.length, 2);
   $("row-potion").style.display = potions.length ? "" : "none";
   $("potion-line").innerHTML = '<span class="dim">potion(' + potions.length + "/" + maxPots + ") </span>" +
     potions.map((pt, i) => {
-      const ptip = '<div class="tt">' + esc(pt.name) + '</div><div class="td">' + esc(fillVars(pt.description, pt.vars)) + "</div>";
-      return '<span class="potion-wrap"><span class="potion" data-potion="' + i + '" data-peek-potion="' + i + '" data-tip="' +
+      const usage = pt.usage || "CombatOnly";
+      const usableNow = usage === "AnyTime" || (isCombat && usage !== "Automatic" && usage !== "None");
+      const usageHint = usage === "Automatic" ? " · 自动触发" : (usage === "AnyTime" ? " · 随时可用" : (!isCombat ? " · 仅限战斗中使用" : ""));
+      const ptip = '<div class="tt">' + esc(pt.name) + '<span class="dim">' + esc(usageHint) +
+        '</span></div><div class="td">' + esc(fillVars(pt.description, pt.vars)) + "</div>";
+      const cls = "potion" + (usableNow ? "" : " potion-off");
+      return '<span class="potion-wrap"><span class="' + cls + '" data-potion="' + i + '" data-peek-potion="' + i + '" data-tip="' +
         ptip.replace(/"/g, "&quot;") + '">[p' + i + "]" + esc(pt.name) + "</span>" +
         '<span class="potion-drop" data-discard-potion="' + i + '" title="丢弃此药水">×</span></span>';
     }).join("");
@@ -1146,15 +1253,15 @@ function renderOptions(st, kind) {
   const group = S.optGroup;
   const items = st.options || st.choices || st.cards || st.bundles || [];
   S.sel = items;
-  if (!items.length) return;
   const multi = st.decision === "card_select" && (st.max_select || 1) > 1;
   const isMap = st.decision === "map_select";
   const isCardList = st.decision === "card_reward" || st.decision === "card_select";
   const isCampfire = st.decision === "card_select" && st.context?.room_type === "RestSite";
 
   items.forEach((o, i) => {
+    const isLocked = Boolean(o.is_locked || o.is_enabled === false);
     const el = document.createElement("div");
-    el.className = "ln optline";
+    el.className = "ln optline" + (isLocked ? " locked" : "");
     let nameHtml, desc;
     if (o.cards && o.cards.length) {
       nameHtml = "<b>" + esc(o.bundle_name || ("卡包 #" + (i + 1))) + "</b>";
@@ -1190,16 +1297,17 @@ function renderOptions(st, kind) {
         const trStat = cardStat(tr);
         cTip += '<div class="tp"><div class="tp-lbl">RNG 预测 · 若执行变化</div><div>' +
           cardNameHtml(tr) + '<span class="dim"> · ' + cardCostText(tr) + (trStat ? " · " + esc(trStat) : "") +
-          '</span><div class="td">' + esc(fillVars(tr.description, tr.stats)) + "</div></div></div>";
+          '</span><div class="td">' + esc(fillVars(tr.description, tr.stats, { upgraded: tr.upgraded })) + "</div></div></div>";
         el.dataset.peekSelect = String(i);
       }
       el.setAttribute("data-tip", cTip);
-      desc = esc(fillVars(o.description, o.vars || o.stats) || "");
+      desc = esc(fillVars(o.description, o.vars || o.stats, { upgraded: o.upgraded }) || "");
     } else {
-      nameHtml = "<span>" + esc(o.title || o.name || o.label || NODE_NAME[o.type] || o.type || ("option " + i)) + "</span>";
+      const lockBadge = isLocked ? ' <span class="r">[已锁定]</span>' : "";
+      nameHtml = "<span>" + esc(o.title || o.name || o.label || NODE_NAME[o.type] || o.type || ("option " + i)) + "</span>" + lockBadge;
       desc = esc(fillVars(o.description, o.vars || o.stats) || (o.cost != null ? o.cost + " 费" : "") || "");
       if (st.decision === "event_choice") {
-        const evTip = '<div class="tt">' + esc(o.title || o.name || ("选项 " + (i + 1))) +
+        const evTip = '<div class="tt">' + esc(o.title || o.name || ("选项 " + (i + 1))) + (isLocked ? " [已锁定]" : "") +
           '</div><div class="td">' + esc(fillVars(o.description, o.vars || o.stats) || "") + "</div>";
         el.setAttribute("data-tip", evTip);
         el.dataset.peekEvent = String(o.index != null ? o.index : i);
@@ -1208,10 +1316,10 @@ function renderOptions(st, kind) {
     const picked = S.pendingSel && S.pendingSel.indexOf(i) >= 0;
     el.innerHTML = '<span class="ts">' + now() + "</span>" +
       '<span class="tag t-' + kind + '">[' + kind + "]</span>" +
-      '<span class="body"><span class="k">' + (picked ? "✓" : (i + 1) + ".") + "</span>" +
+      '<span class="body"><span class="k">' + (isLocked ? "×" : picked ? "✓" : (i + 1) + ".") + "</span>" +
       nameHtml +
       (desc ? '<span class="d">  ' + desc.replace(/\n/g, " ") + "</span>" : "") + "</span>";
-    el.onclick = () => choose(i);
+    if (!isLocked) el.onclick = () => choose(i);
     if (isMap) {
       const nKey = o.col + "," + o.row;
       el.onmouseenter = () => S.lastMapCtrl?.highlight(nKey);
@@ -1222,20 +1330,62 @@ function renderOptions(st, kind) {
     $("log").appendChild(el);
   });
 
+  // 选牌替代项（佩尔之翼献祭 / 漂流木重随 / 颂钵 等）
+  if (st.decision === "card_reward" && Array.isArray(st.alternatives) && st.alternatives.length) {
+    st.alternatives.forEach((alt) => {
+      const altEl = document.createElement("div");
+      altEl.className = "ln optline";
+      altEl.innerHTML = '<span class="ts">' + now() + "</span>" +
+        '<span class="tag t-relic">[alt]</span>' +
+        '<span class="body"><span class="k">★</span><span class="y">' + esc(alt.title || alt.option_id) +
+        '</span><span class="d">  (遗物替代选项 · 点击执行)</span></span>';
+      altEl.onclick = async () => {
+        userLine("alt " + (alt.title || alt.option_id));
+        const r = await api({ cmd: "action", action: "select_card_reward_alternative", args: { index: alt.index, option_id: alt.option_id } });
+        await apply(r);
+      };
+      $("log").appendChild(altEl);
+    });
+  }
+
+  // 药水栏满时保留的待领取药水（先点底部药水 × 丢弃，再点此领取）
+  if (st.decision === "card_reward" && Array.isArray(st.pending_potions) && st.pending_potions.length) {
+    st.pending_potions.forEach((pp) => {
+      const pEl = document.createElement("div");
+      pEl.className = "ln optline";
+      const pDesc = fillVars(pp.description, pp.vars);
+      pEl.innerHTML = '<span class="ts">' + now() + "</span>" +
+        '<span class="tag t-reward">[potion]</span>' +
+        '<span class="body"><span class="k">+</span><span class="p">领取掉落药水「' + esc(pp.name) +
+        '」</span><span class="d">  ' + esc(pDesc) + " (药水栏满时先点底部 × 丢弃旧药水再点此领取)</span></span>";
+      pEl.onclick = async () => {
+        userLine("claim_potion " + pp.name);
+        const r = await api({ cmd: "action", action: "claim_pending_potion", args: { potion_index: pp.index } });
+        await apply(r);
+      };
+      $("log").appendChild(pEl);
+    });
+  }
+
   if (multi) {
     const conf = document.createElement("div");
     conf.className = "ln optline";
     const n = (S.pendingSel || []).length;
+    const minS = st.min_select || 0;
+    const maxS = st.max_select || 1;
     conf.innerHTML = '<span class="ts">' + now() + "</span>" +
       '<span class="tag t-' + kind + '">[' + kind + "]</span>" +
       '<span class="body"><span class="k">↵</span><span class="g">确认已选 ' + n +
-      ' 张</span><span class="d">  (回车提交 · 勾选变化牌时实时重算下一张变化结果)</span></span>';
+      ' 张</span><span class="d">  (需选 ' + minS + '–' + maxS + ' 张 · 回车提交)</span></span>';
     conf.dataset.g = String(group);
     conf.onclick = () => submitSelect();
     $("log").appendChild(conf);
   }
 
-  if (!multi && !isMap) {
+  const allowSkip =
+    (st.decision === "card_reward" && st.can_skip !== false) ||
+    (st.decision === "card_select" && st.can_skip === true);
+  if (allowSkip) {
     const skip = document.createElement("div");
     skip.className = "ln optline";
     skip.innerHTML = '<span class="ts">' + now() + "</span>" +
@@ -1309,6 +1459,14 @@ async function apply(st) {
 
   if (d === "map_select") {
     S.phase = "map";
+    if (Array.isArray(st.treasure_loot) && st.treasure_loot.length) {
+      const tl = st.treasure_loot.map((x) => {
+        if (x.kind === "relic") return '<span class="y">遗物「' + esc(x.name) + "」</span>";
+        if (x.kind === "gold") return '<span class="y">+' + x.amount + "g</span>";
+        return "";
+      }).filter(Boolean).join(" · ");
+      if (tl) line("chest", "开启宝箱获得: " + tl, "t-reward");
+    }
     line("map", "act " + (st.act || st.context?.act || 1) + " · " + esc(st.act_name || st.context?.act_name || "") +
       " · floor " + (st.context?.floor || "?") + " · select next node", "t-map");
     await showMap();
@@ -1328,7 +1486,9 @@ async function apply(st) {
       }).filter(Boolean).join(" · ");
       if (loot) line("reward", "战利品: " + loot, "t-reward");
     }
-    line("reward", "card reward · choose one", "t-reward");
+    const remTxt = st.remaining_card_rewards > 0 ? " (后续还有 " + st.remaining_card_rewards + " 组选牌)" : "";
+    const hasCards = (st.cards || []).length > 0;
+    line("reward", (hasCards ? "card reward · choose one" : "待领取战利品（药水栏已满）") + esc(remTxt), "t-reward");
     renderOptions(st, "reward");
     renderPanel(st);
     return;
@@ -1337,10 +1497,12 @@ async function apply(st) {
   if (d === "card_select") {
     S.phase = "select";
     const cards = st.cards || [];
+    const minS = st.min_select ?? 1;
     const max = st.max_select || 1;
     S.pendingSel = [];
     const isCamp = st.context?.room_type === "RestSite";
-    line("select", "card_select · 需选 " + (st.min_select || 1) + "–" + max + " 张 · 共 " + cards.length +
+    const promptTxt = st.prompt ? "「" + esc(stripRich(st.prompt)) + "」· " : "";
+    line("select", promptTxt + "需选 " + minS + "–" + max + " 张 · 共 " + cards.length +
       " 张 <span class='dim'>" + (isCamp ? "(↑ 为升级对比，悬停看详情)" : "(悬停卡牌自动显示升级/变化预测)") + "</span>", "t-reward");
     renderOptions(st, "select");
     renderPanel(st);
@@ -1493,11 +1655,20 @@ async function usePotion(i) {
   if (!st) return;
   const pt = ((st.player || {}).potions || [])[i];
   if (!pt) return;
+  const usage = pt.usage || "CombatOnly";
+  if (usage === "Automatic") {
+    line("potion", esc(pt.name) + " 为自动触发药水，无需手动饮用", "t-io");
+    return;
+  }
+  if (st.decision !== "combat_play" && usage !== "AnyTime") {
+    line("potion", esc(pt.name) + " 仅限战斗中使用（点击右侧 × 可丢弃）", "t-io");
+    return;
+  }
   userLine("[p" + i + "] " + pt.name);
   const args = { potion_index: i };
   if (st.enemies && st.enemies.length) args.target_index = clampTargetIdx(st.enemies);
   const r = await api({ cmd: "action", action: "use_potion", args });
-  line("potion", "used " + esc(pt.name), "t-hand");
+  if (r?.type !== "error") line("potion", "used " + esc(pt.name), "t-hand");
   await apply(r);
 }
 
@@ -1551,7 +1722,15 @@ async function choose(i) {
     }
     S.pendingSel = S.pendingSel || [];
     const at = S.pendingSel.indexOf(i);
-    if (at >= 0) S.pendingSel.splice(at, 1); else S.pendingSel.push(i);
+    if (at >= 0) {
+      S.pendingSel.splice(at, 1);
+    } else {
+      if (S.pendingSel.length >= max) {
+        line("select", "最多只能选择 " + max + " 张牌（再点已选牌可取消）", "t-io");
+        return;
+      }
+      S.pendingSel.push(i);
+    }
     line("select", "toggle " + cardNameHtml(o) + " · selected " + S.pendingSel.length + "/" + max, "t-reward");
     refreshOptions();
     refreshMultiTransformPreviews();
@@ -1588,13 +1767,13 @@ async function choose(i) {
   }
 
   if (d === "event_choice" || d === "rest_site") {
-    if (i < 0) {
-      const r = await api({ cmd: "action", action: "leave_room" });
-      userLine("leave");
-      await apply(r);
+    if (i < 0) return;
+    const o = items[i];
+    if (!o) return;
+    if (o.is_locked || o.is_enabled === false) {
+      line(d === "rest_site" ? "rest" : "event", esc(o.title || o.name || "该选项") + " 当前不可用", "t-io");
       return;
     }
-    const o = items[i];
     userLine(o ? (o.title || o.name || o.type) : "option " + i);
     const r = await api({ cmd: "action", action: "choose_option", args: { option_index: o ? (o.index != null ? o.index : i) : i } });
     await apply(r);
@@ -1631,10 +1810,22 @@ async function choose(i) {
 async function submitSelect() {
   const st = S.st;
   if (!st || st.decision !== "card_select") return;
+  const minS = st.min_select ?? 1;
   const idx = (S.pendingSel || []).map((i) => {
     const c = (st.cards || [])[i];
     return c && c.index != null ? c.index : i;
   });
+  if (idx.length < minS) {
+    line("select", "至少需要选择 " + minS + " 张牌（当前已选 " + idx.length + " 张）", "t-io");
+    return;
+  }
+  if (!idx.length && st.can_skip) {
+    userLine("skip_select");
+    const r = await api({ cmd: "action", action: "skip_select" });
+    S.pendingSel = [];
+    await apply(r);
+    return;
+  }
   if (!idx.length) return;
   userLine("select " + idx.join(","));
   const r = await api({ cmd: "action", action: "select_cards", args: { indices: idx.join(",") } });

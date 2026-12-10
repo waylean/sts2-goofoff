@@ -41,40 +41,10 @@
 ## 👀 效果一览
 
 <div align="center">
-  <b>实机动态演示：战斗出牌 → 按 <code>Esc</code> 0.1 秒切回全绿编译日志 → 无缝续打</b><br /><br />
-  <img src="video-assets/demo_bosskey.gif" alt="Esc 0.1秒老板键实机演示" width="880" />
+  <img src="video-assets/demo_showcase.gif" alt="sts2-goofoff 实机全流程演示（6角色A10、SVG拓扑地图、实时牌堆顺序、Esc老板键、纯终端TUI）" width="900" />
+  <br />
+  <sub>全流程实机一镜演示：<b>01</b> 六角色（含愚者）默认 A10 开局 → <b>02</b> SVG 拓扑地图路线高亮 → <b>03</b> 战斗常驻牌堆顺序抽屉 → <b>04</b> <code>Esc</code> 0.1 秒切全绿 CI 日志 → <b>05</b> 纯终端 TUI 实时透视</sub>
 </div>
-
-<br />
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <b>战斗实景 · 实时牌堆顺序 & 斩杀血条</b><br />
-      <img src="video-assets/04_combat_hand_peek_dark.png" alt="战斗与牌堆预测" />
-    </td>
-    <td width="50%" align="center">
-      <b>按下 <code>Esc</code> · 0.1 秒切回 CI/CD 编译日志</b><br />
-      <img src="video-assets/05_boss_key_esc_dark.png" alt="Esc 老板键" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <b>终端风 SVG 拓扑地图 · 悬停路线高亮</b><br />
-      <img src="video-assets/03_svg_map_route_dark.png" alt="SVG 拓扑地图" />
-    </td>
-    <td width="50%" align="center">
-      <b>纯终端 TUI（Claude Code / Codex / DSH）</b><br />
-      <img src="video-assets/06_tui_terminal.svg" alt="纯终端 TUI" />
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <b>全 6 角色（含愚者）· 4 模式 · 默认 A10 开局</b><br />
-      <img src="video-assets/01_setup_fool_a10_dark.png" alt="6 角色与 A10 开局" width="68%" />
-    </td>
-  </tr>
-</table>
 
 ---
 

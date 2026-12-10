@@ -39,40 +39,10 @@
 ## 👀 Preview
 
 <div align="center">
-  <b>Live Demo: Combat Play → Hit <code>Esc</code> (0.1s Green CI Log) → Instant Resume</b><br /><br />
-  <img src="video-assets/demo_bosskey.gif" alt="Esc Boss-Key Live Demo" width="880" />
+  <img src="video-assets/demo_showcase.gif" alt="sts2-goofoff All-in-One Live Demo (6 Characters A10, SVG Map, Live Pile Drawer, Esc Boss Key, Pure-Terminal TUI)" width="900" />
+  <br />
+  <sub>All-in-one live tour: <b>01</b> All 6 Characters (incl. Fool) &amp; A10 Setup → <b>02</b> SVG Topology Map Route Highlight → <b>03</b> Combat Always-On Draw Pile Order → <b>04</b> <code>Esc</code> 0.1s Green CI Log Boss Key → <b>05</b> Pure-Terminal TUI Live RNG Peek</sub>
 </div>
-
-<br />
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <b>Combat · Live Pile Order & Lethal HP Bars</b><br />
-      <img src="video-assets/04_combat_hand_peek_dark.png" alt="Combat Peek" />
-    </td>
-    <td width="50%" align="center">
-      <b>Press <code>Esc</code> · Instant Passing CI/CD Log</b><br />
-      <img src="video-assets/05_boss_key_esc_dark.png" alt="Boss Key" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <b>Terminal SVG Topology Map · Route Highlight</b><br />
-      <img src="video-assets/03_svg_map_route_dark.png" alt="SVG Topology Map" />
-    </td>
-    <td width="50%" align="center">
-      <b>Pure-Terminal TUI (Claude Code / Codex / DSH)</b><br />
-      <img src="video-assets/06_tui_terminal.svg" alt="Terminal TUI" />
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <b>All 6 Characters (incl. Fool) · 4 Modes · Default A10</b><br />
-      <img src="video-assets/01_setup_fool_a10_dark.png" alt="Setup Fool A10" width="68%" />
-    </td>
-  </tr>
-</table>
 
 ---
 

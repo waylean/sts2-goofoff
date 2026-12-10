@@ -995,11 +995,12 @@ function renderShop(st) {
   if (relics.length) {
     addSection("遗物");
     relics.forEach((r) => {
-      const tip = '<div class="tt">' + esc(r.name) + '</div><div class="td">' + esc(fillVars(r.description)) + "</div>";
+      const desc = fillVars(r.description, r.vars);
+      const tip = r.is_stocked !== false ? '<div class="tt">' + esc(r.name) + '</div><div class="td">' + esc(desc) + "</div>" : "";
       addShopRow(
-        { kind: "buy_relic", index: r.index, label: r.name },
+        { kind: "buy_relic", index: r.index, label: r.name, cost: r.cost },
         '<span class="y">' + esc(r.name) + "</span>",
-        r.cost, r.is_stocked, esc(fillVars(r.description)), tip, "",
+        r.cost, r.is_stocked, esc(desc), tip, "",
         r.is_stocked ? { peekShopRelic: r.index } : null
       );
     });
@@ -1009,11 +1010,12 @@ function renderShop(st) {
   if (potions.length) {
     addSection("药水");
     potions.forEach((pt) => {
-      const tip = '<div class="tt">' + esc(pt.name) + '</div><div class="td">' + esc(fillVars(pt.description)) + "</div>";
+      const desc = fillVars(pt.description, pt.vars);
+      const tip = pt.is_stocked !== false ? '<div class="tt">' + esc(pt.name) + '</div><div class="td">' + esc(desc) + "</div>" : "";
       addShopRow(
-        { kind: "buy_potion", index: pt.index, label: pt.name },
+        { kind: "buy_potion", index: pt.index, label: pt.name, cost: pt.cost },
         '<span class="p">' + esc(pt.name) + "</span>",
-        pt.cost, pt.is_stocked, esc(fillVars(pt.description)), tip, ""
+        pt.cost, pt.is_stocked, esc(desc), tip, ""
       );
     });
   }

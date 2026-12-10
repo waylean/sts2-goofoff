@@ -2943,11 +2943,13 @@ public class RunSimulator
         if (!entry.IsStocked) return Error("Card already purchased");
         if (player.Gold < entry.Cost) return Error("Not enough gold");
 
+        var cardName = entry.CreationResult?.Card?.GetType().Name ?? "?";
+        var cardCost = entry.Cost;
         try
         {
             entry.OnTryPurchaseUnsynchronized(RunManager.Instance.MerchantSynchronizer.GetLocalInventory()).GetAwaiter().GetResult();
             _syncCtx.Pump();
-            Log($"Bought card: {entry.CreationResult?.Card?.GetType().Name ?? "?"} for {entry.Cost}g");
+            Log($"Bought card: {cardName} for {cardCost}g");
         }
         catch (Exception ex) { return Error($"Buy card failed: {ex.Message}"); }
 
@@ -2969,6 +2971,8 @@ public class RunSimulator
         if (!entry.IsStocked) return Error("Relic already purchased");
         if (player.Gold < entry.Cost) return Error("Not enough gold");
 
+        var relicName = entry.Model?.GetType().Name ?? "?";
+        var relicCost = entry.Cost;
         try
         {
             // The pickup effect can open a card_select (e.g. KIFUDA → enchant up to 3 with
@@ -2987,12 +2991,12 @@ public class RunSimulator
             }
             if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
             {
-                Log($"Buy relic {entry.Model.GetType().Name}: yielded for pending selection");
+                Log($"Buy relic {relicName}: yielded for pending selection");
                 return DetectDecisionPoint();
             }
             if (!task.IsCompleted) task.Wait(2000);
             _syncCtx.Pump();
-            Log($"Bought relic: {entry.Model.GetType().Name} for {entry.Cost}g");
+            Log($"Bought relic: {relicName} for {relicCost}g");
         }
         catch (Exception ex) { return Error($"Buy relic failed: {ex.Message}"); }
 
@@ -3013,12 +3017,15 @@ public class RunSimulator
         var entry = entries[idx];
         if (!entry.IsStocked) return Error("Potion already purchased");
         if (player.Gold < entry.Cost) return Error("Not enough gold");
+        if (!player.HasOpenPotionSlots) return Error("药水栏已满，请先使用或丢弃一瓶药水");
 
+        var potionName = entry.Model?.GetType().Name ?? "?";
+        var potionCost = entry.Cost;
         try
         {
             entry.OnTryPurchaseUnsynchronized(RunManager.Instance.MerchantSynchronizer.GetLocalInventory()).GetAwaiter().GetResult();
             _syncCtx.Pump();
-            Log($"Bought potion: {entry.Model.GetType().Name} for {entry.Cost}g");
+            Log($"Bought potion: {potionName} for {potionCost}g");
         }
         catch (Exception ex)
         {
@@ -4434,22 +4441,34 @@ public class RunSimulator
                 return shcard;
             }).ToList();
 
-        var relics = inv.RelicEntries.Select((e, i) => new Dictionary<string, object?>
+        var relics = inv.RelicEntries.Select((e, i) =>
         {
-            ["index"] = i,
-            ["name"] = _loc.Relic(e.Model?.Id.Entry ?? "?"),
-            ["description"] = _loc.Bilingual("relics", (e.Model?.Id.Entry ?? "?") + ".description"),
-            ["cost"] = e.Cost,
-            ["is_stocked"] = e.IsStocked,
+            var rVars = new Dictionary<string, object?>();
+            try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) rVars[dv.Name] = (int)dv.BaseValue; } catch { }
+            return new Dictionary<string, object?>
+            {
+                ["index"] = i,
+                ["name"] = e.Model != null ? _loc.Relic(e.Model.Id.Entry) : "已售出",
+                ["description"] = e.Model != null ? _loc.Bilingual("relics", e.Model.Id.Entry + ".description") : "",
+                ["vars"] = rVars.Count > 0 ? rVars : null,
+                ["cost"] = e.Cost,
+                ["is_stocked"] = e.IsStocked,
+            };
         }).ToList();
 
-        var potions = inv.PotionEntries.Select((e, i) => new Dictionary<string, object?>
+        var potions = inv.PotionEntries.Select((e, i) =>
         {
-            ["index"] = i,
-            ["name"] = _loc.Potion(e.Model?.Id.Entry ?? "?"),
-            ["description"] = _loc.Bilingual("potions", (e.Model?.Id.Entry ?? "?") + ".description"),
-            ["cost"] = e.Cost,
-            ["is_stocked"] = e.IsStocked,
+            var pVars = new Dictionary<string, object?>();
+            try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) pVars[dv.Name] = (int)dv.BaseValue; } catch { }
+            return new Dictionary<string, object?>
+            {
+                ["index"] = i,
+                ["name"] = e.Model != null ? _loc.Potion(e.Model.Id.Entry) : "已售出",
+                ["description"] = e.Model != null ? _loc.Bilingual("potions", e.Model.Id.Entry + ".description") : "",
+                ["vars"] = pVars.Count > 0 ? pVars : null,
+                ["cost"] = e.Cost,
+                ["is_stocked"] = e.IsStocked,
+            };
         }).ToList();
 
         var removal = RunManager.Instance.MerchantSynchronizer.GetLocalInventory().CardRemovalEntry;

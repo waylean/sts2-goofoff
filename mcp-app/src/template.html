@@ -85,8 +85,11 @@ body{
 body.stealth-full #code-cover{display:flex;flex:1 1 auto;min-height:80px}
 body.stealth-full #log{display:none}
 body.stealth-compact #code-cover{
-  display:flex;flex:0 0 auto;max-height:132px;
-  border-bottom:1px solid var(--line);margin-bottom:4px;padding-bottom:3px;
+  display:flex;flex:1 1 auto;min-height:96px;
+  border-bottom:1px solid var(--line);margin-bottom:2px;
+}
+body.stealth-compact #log{
+  flex:0 1 auto;min-height:0;max-height:74%;
 }
 body.stealth-compact #log > *:not(.cur-view){display:none !important}
 #code-cover .cc-tabs{

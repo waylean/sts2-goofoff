@@ -118,6 +118,9 @@ class Program
                     cmd.TryGetProperty("lang", out var cl) ? cl.GetString() ?? "en" : "en"
                 );
 
+            case "get_audit_ids":
+                return sim.GetAuditIds();
+
             case "start_run":
             {
                 List<string>? modIds = null;

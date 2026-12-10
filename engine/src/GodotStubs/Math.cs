@@ -160,4 +160,10 @@ public static class Mathf
     }
     public static bool IsEqualApprox(float a, float b) => MathF.Abs(a - b) < Epsilon;
     public static float Snapped(float value, float step) => step != 0 ? MathF.Round(value / step) * step : value;
+    public static float Log(float s) => MathF.Log(s);
+    public static double Log(double s) => Math.Log(s);
+    public static float Atan2(float y, float x) => MathF.Atan2(y, x);
+    public static double Atan2(double y, double x) => Math.Atan2(y, x);
+    public static float LinearToDb(float linear) => linear <= 0f ? -80f : 20f * MathF.Log10(linear);
+    public static double LinearToDb(double linear) => linear <= 0.0 ? -80.0 : 20.0 * Math.Log10(linear);
 }

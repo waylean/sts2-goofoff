@@ -251,6 +251,30 @@ public class RunSimulator
     private TaskCompletionSource<IEnumerable<CardModel>>? _pendingBundleTcs;
     private List<Dictionary<string, object?>>? _lastCollectedRewards;
 
+    public Dictionary<string, object?> GetAuditIds()
+    {
+        EnsureModelDbInitialized();
+        var events = ModelDb.AllEvents
+            .Where(e => !e.GetType().Name.Contains("Mock", StringComparison.OrdinalIgnoreCase) &&
+                        !e.GetType().Name.Contains("Deprecated", StringComparison.OrdinalIgnoreCase))
+            .Select(e => new Dictionary<string, object?> { ["cls"] = e.GetType().Name, ["id"] = e.Id.Entry })
+            .OrderBy(e => e["id"]?.ToString())
+            .ToList();
+        var encounters = ModelDb.AllEncounters
+            .Where(e => !e.GetType().Name.Contains("Mock", StringComparison.OrdinalIgnoreCase) &&
+                        !e.GetType().Name.Contains("Deprecated", StringComparison.OrdinalIgnoreCase) &&
+                        !e.GetType().Name.Contains("Tutorial", StringComparison.OrdinalIgnoreCase))
+            .Select(e => new Dictionary<string, object?> { ["cls"] = e.GetType().Name, ["id"] = e.Id.Entry })
+            .OrderBy(e => e["id"]?.ToString())
+            .ToList();
+        return new Dictionary<string, object?>
+        {
+            ["type"] = "audit_ids",
+            ["events"] = events,
+            ["encounters"] = encounters,
+        };
+    }
+
     public Dictionary<string, object?> GetCatalog(string lang = "en")
     {
         try
@@ -3548,7 +3572,9 @@ public class RunSimulator
                 return ExecuteFoulPotionInShopOrFakeMerchant(player, foulPotion);
         }
 
-        // Enforce PotionUsage rules cleanly so out-of-combat clicks NEVER destroy CombatOnly potions
+        // Enforce PotionUsage & event potion-lock rules cleanly
+        if (!player.CanUseOrRemovePotions)
+            return Error("当前事件期间无法使用药水");
         if (potion.Usage == MegaCrit.Sts2.Core.Entities.Potions.PotionUsage.Automatic)
             return Error($"「{_loc.Potion(potion.Id.Entry)}」为自动触发药水，不可手动饮用");
         if (!CombatManager.Instance.IsInProgress && potion.Usage != MegaCrit.Sts2.Core.Entities.Potions.PotionUsage.AnyTime)
@@ -3631,14 +3657,8 @@ public class RunSimulator
         if (idx < 0 || idx >= potionsList.Count) return Error($"Invalid potion index {idx}");
         var potion = potionsList[idx];
         if (potion == null) return Error($"No potion at index {idx}");
-
-        // FoulPotion outside combat targets Merchant or FakeMerchant via Godot button check,
-        // which is null in headless — route directly to the authentic shop/FakeMerchant effect.
-        if (!CombatManager.Instance.IsInProgress && potion is MegaCrit.Sts2.Core.Models.Potions.FoulPotion foulPotion)
-        {
-            if (_runState?.CurrentRoom is MerchantRoom || IsInFakeMerchantEvent(out _))
-                return ExecuteFoulPotionInShopOrFakeMerchant(player, foulPotion);
-        }
+        if (!player.CanUseOrRemovePotions)
+            return Error("当前事件期间无法丢弃药水");
 
         MegaCrit.Sts2.Core.Commands.PotionCmd.Discard(potion).GetAwaiter().GetResult();
         _syncCtx.Pump();
@@ -6027,6 +6047,72 @@ public class RunSimulator
                 harmony.Patch(csMethod, new HarmonyMethod(csPrefix));
                 Console.Error.WriteLine("[INFO] Patched NCrystalSphereScreen.ShowScreen() for headless Crystal Sphere minigame");
             }
+
+            // 4. Trial.Accept & Trial.DoubleDown: bypass unguarded NEventRoom.Instance / NModalContainer.Instance
+            var trialAccept = typeof(MegaCrit.Sts2.Core.Models.Events.Trial).GetMethod("Accept", flags);
+            var trialAcceptPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.TrialAcceptPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (trialAccept != null && trialAcceptPrefix != null)
+            {
+                harmony.Patch(trialAccept, new HarmonyMethod(trialAcceptPrefix));
+                Console.Error.WriteLine("[INFO] Patched Trial.Accept() for headless NEventRoom guard");
+            }
+            var trialDouble = typeof(MegaCrit.Sts2.Core.Models.Events.Trial).GetMethod("DoubleDown", flags);
+            var trialDoublePrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.TrialDoubleDownPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (trialDouble != null && trialDoublePrefix != null)
+            {
+                harmony.Patch(trialDouble, new HarmonyMethod(trialDoublePrefix));
+                Console.Error.WriteLine("[INFO] Patched Trial.DoubleDown() for headless abandon guard");
+            }
+
+            // 5. WaterfallOfObviousSecrets.EnterWaterfall: bypass unguarded NEventRoom.Instance.SetPortrait
+            var wfMethod = typeof(MegaCrit.Sts2.Core.Models.Events.WaterfallOfObviousSecrets).GetMethod("EnterWaterfall", flags);
+            var wfPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.WaterfallEnterPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (wfMethod != null && wfPrefix != null)
+            {
+                harmony.Patch(wfMethod, new HarmonyMethod(wfPrefix));
+                Console.Error.WriteLine("[INFO] Patched WaterfallOfObviousSecrets.EnterWaterfall() for headless NEventRoom guard");
+            }
+
+            // 6. SoulNexus.AfterDeath(Creature): guard unguarded NCombatRoom.Instance.GetCreatureNode
+            // (Must use DeclaredOnly + param type to avoid AmbiguousMatchException with AbstractModel.AfterDeath!)
+            var snMethod = typeof(MegaCrit.Sts2.Core.Models.Monsters.SoulNexus).GetMethod(
+                "AfterDeath",
+                flags | System.Reflection.BindingFlags.DeclaredOnly,
+                null,
+                new[] { typeof(Creature) },
+                null);
+            var snPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.SoulNexusAfterDeathPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (snMethod != null && snPrefix != null)
+            {
+                harmony.Patch(snMethod, new HarmonyMethod(snPrefix));
+                Console.Error.WriteLine("[INFO] Patched SoulNexus.AfterDeath(Creature) for headless NCombatRoom guard");
+            }
+
+            // 7. KaiserCrab arms (Crusher & Rocket) BeforeDeath: guard unguarded NAudioManager.Instance.PlayOneShot
+            var audioDeathPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.KaiserArmBeforeDeathPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (audioDeathPrefix != null)
+            {
+                var crusherM = typeof(MegaCrit.Sts2.Core.Models.Monsters.Crusher).GetMethod("BeforeDeath", flags);
+                var rocketM = typeof(MegaCrit.Sts2.Core.Models.Monsters.Rocket).GetMethod("BeforeDeath", flags);
+                if (crusherM != null) harmony.Patch(crusherM, new HarmonyMethod(audioDeathPrefix));
+                if (rocketM != null) harmony.Patch(rocketM, new HarmonyMethod(audioDeathPrefix));
+                Console.Error.WriteLine("[INFO] Patched Crusher/Rocket.BeforeDeath() for headless NAudioManager guard");
+            }
+
+            // 8. NDebugAudioManager.Stop: no-op in headless (companion to NDebugAudioManager.Play)
+            var dbgAudioType = typeof(CombatManager).Assembly.GetType("MegaCrit.Sts2.Core.Audio.Debug.NDebugAudioManager");
+            var stopPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.NoOpVoidPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (dbgAudioType != null && stopPrefix != null)
+            {
+                foreach (var m in dbgAudioType.GetMethods(flags).Where(m => m.Name == "Stop"))
+                    harmony.Patch(m, new HarmonyMethod(stopPrefix));
+            }
         }
         catch (Exception ex)
         {
@@ -6270,6 +6356,110 @@ public class RunSimulator
             RunSimulator.ActiveCrystalSphere = grid;
             __result = null;
             return false;
+        }
+
+        public static bool NoOpVoidPrefix() => false;
+
+        public static bool TrialAcceptPrefix(MegaCrit.Sts2.Core.Models.Events.Trial __instance, ref Task __result)
+        {
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            Func<Task> Bind(string name)
+            {
+                var mi = typeof(MegaCrit.Sts2.Core.Models.Events.Trial).GetMethod(name, flags)!;
+                return () => (Task)mi.Invoke(__instance, null)!;
+            }
+            var rng = (MegaCrit.Sts2.Core.Random.Rng)typeof(EventModel).GetProperty("Rng", flags)!.GetValue(__instance)!;
+            string entryName;
+            MegaCrit.Sts2.Core.Events.EventOption[] opts;
+            switch (rng.NextInt(3))
+            {
+                case 0:
+                    entryName = "TRIAL.pages.MERCHANT.description";
+                    opts = new[]
+                    {
+                        new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("MerchantGuilty"), "TRIAL.pages.MERCHANT.options.GUILTY",
+                            MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromCardWithCardHoverTips<MegaCrit.Sts2.Core.Models.Cards.Regret>()),
+                        new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("MerchantInnocent"), "TRIAL.pages.MERCHANT.options.INNOCENT",
+                            MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromCardWithCardHoverTips<MegaCrit.Sts2.Core.Models.Cards.Shame>()),
+                    };
+                    break;
+                case 1:
+                    entryName = "TRIAL.pages.NOBLE.description";
+                    opts = new[]
+                    {
+                        new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("NobleGuilty"), "TRIAL.pages.NOBLE.options.GUILTY"),
+                        new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("NobleInnocent"), "TRIAL.pages.NOBLE.options.INNOCENT",
+                            MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromCardWithCardHoverTips<MegaCrit.Sts2.Core.Models.Cards.Regret>()),
+                    };
+                    break;
+                default:
+                    entryName = "TRIAL.pages.NONDESCRIPT.description";
+                    opts = new[]
+                    {
+                        new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("NondescriptGuilty"), "TRIAL.pages.NONDESCRIPT.options.GUILTY",
+                            MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromCardWithCardHoverTips<MegaCrit.Sts2.Core.Models.Cards.Doubt>()),
+                        new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("NondescriptInnocent"), "TRIAL.pages.NONDESCRIPT.options.INNOCENT",
+                            MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromCardWithCardHoverTips<MegaCrit.Sts2.Core.Models.Cards.Doubt>()),
+                    };
+                    break;
+            }
+            var loc = new LocString("events", "TRIAL.trialFormat");
+            loc.Add(new MegaCrit.Sts2.Core.Localization.DynamicVars.StringVar("TrialStory", new LocString("events", entryName).GetRawText()));
+            var setState = typeof(EventModel).GetMethod("SetEventState", flags, null,
+                new[] { typeof(LocString), typeof(IEnumerable<MegaCrit.Sts2.Core.Events.EventOption>) }, null);
+            setState?.Invoke(__instance, new object[] { loc, opts });
+            __result = Task.CompletedTask;
+            return false;
+        }
+
+        public static bool TrialDoubleDownPrefix(ref Task __result)
+        {
+            RunManager.Instance.Abandon();
+            __result = Task.CompletedTask;
+            return false;
+        }
+
+        public static bool WaterfallEnterPrefix(MegaCrit.Sts2.Core.Models.Events.WaterfallOfObviousSecrets __instance, ref Task __result)
+        {
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            Func<Task> Bind(string name)
+            {
+                var mi = typeof(MegaCrit.Sts2.Core.Models.Events.WaterfallOfObviousSecrets).GetMethod(name, flags)!;
+                return () => (Task)mi.Invoke(__instance, null)!;
+            }
+            var opt1 = new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("BeNice"), "WATERFALL_OF_OBVIOUS_SECRETS.pages.ENTER.options.BE_NICE",
+                MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromCardWithCardHoverTips<MegaCrit.Sts2.Core.Models.Cards.DingyDagger>());
+            var opt2 = new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("BeatUp"), "WATERFALL_OF_OBVIOUS_SECRETS.pages.ENTER.options.BEAT_UP",
+                MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromCardWithCardHoverTips<MegaCrit.Sts2.Core.Models.Cards.Guilty>());
+            var opt3 = ((decimal)__instance.Owner.Gold >= __instance.DynamicVars["NegotiateCostKey"].BaseValue)
+                ? new MegaCrit.Sts2.Core.Events.EventOption(__instance, Bind("Negotiate"), "WATERFALL_OF_OBVIOUS_SECRETS.pages.ENTER.options.NEGOTIATE")
+                : new MegaCrit.Sts2.Core.Events.EventOption(__instance, null, "WATERFALL_OF_OBVIOUS_SECRETS.pages.ENTER.options.NEGOTIATE_LOCKED");
+            var setState = typeof(EventModel).GetMethod("SetEventState", flags, null,
+                new[] { typeof(LocString), typeof(IEnumerable<MegaCrit.Sts2.Core.Events.EventOption>) }, null);
+            setState?.Invoke(__instance, new object[]
+            {
+                new LocString("events", "WATERFALL_OF_OBVIOUS_SECRETS.pages.ENTER.description"),
+                new[] { opt1, opt2, opt3 }
+            });
+            __result = Task.CompletedTask;
+            return false;
+        }
+
+        public static bool SoulNexusAfterDeathPrefix(MegaCrit.Sts2.Core.Models.Monsters.SoulNexus __instance)
+        {
+            if (MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom.Instance == null)
+                return false;
+            return true;
+        }
+
+        public static bool KaiserArmBeforeDeathPrefix(ref Task __result)
+        {
+            if (MegaCrit.Sts2.Core.Nodes.Audio.NAudioManager.Instance == null)
+            {
+                __result = Task.CompletedTask;
+                return false;
+            }
+            return true;
         }
     }
 

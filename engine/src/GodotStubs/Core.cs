@@ -92,6 +92,8 @@ public class Node : GodotObject
     public bool IsAncestorOf(Node node) => false;
     public bool IsInsideTree() => false;
     public int GetChildCount(bool includeInternal = false) => _children.Count;
+    public int GetIndex(bool includeInternal = false) => _parent != null ? Math.Max(0, _parent._children.IndexOf(this)) : 0;
+    public void MoveChild(Node child, int toIndex) { }
 
     public void CallDeferred(StringName method, params Variant[] args) { }
 

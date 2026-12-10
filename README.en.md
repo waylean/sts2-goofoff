@@ -38,6 +38,13 @@
 
 ## 👀 Preview
 
+<div align="center">
+  <b>Live Demo: Combat Play → Hit <code>Esc</code> (0.1s Green CI Log) → Instant Resume</b><br /><br />
+  <img src="video-assets/demo_bosskey.gif" alt="Esc Boss-Key Live Demo" width="880" />
+</div>
+
+<br />
+
 <table>
   <tr>
     <td width="50%" align="center">

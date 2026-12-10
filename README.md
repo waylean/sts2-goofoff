@@ -40,6 +40,13 @@
 
 ## 👀 效果一览
 
+<div align="center">
+  <b>实机动态演示：战斗出牌 → 按 <code>Esc</code> 0.1 秒切回全绿编译日志 → 无缝续打</b><br /><br />
+  <img src="video-assets/demo_bosskey.gif" alt="Esc 0.1秒老板键实机演示" width="880" />
+</div>
+
+<br />
+
 <table>
   <tr>
     <td width="50%" align="center">

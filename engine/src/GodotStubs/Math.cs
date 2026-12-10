@@ -43,12 +43,24 @@ public struct Vector2
     public override string ToString() => $"({X}, {Y})";
 }
 
-public struct Vector2I
+public struct Vector2I : IEquatable<Vector2I>
 {
     public int X;
     public int Y;
     public Vector2I(int x, int y) { X = x; Y = y; }
     public static Vector2I Zero { get; } = new(0, 0);
+    public static Vector2I One { get; } = new(1, 1);
+    public static Vector2I Left { get; } = new(-1, 0);
+    public static Vector2I Right { get; } = new(1, 0);
+    public static Vector2I Up { get; } = new(0, -1);
+    public static Vector2I Down { get; } = new(0, 1);
+    public static Vector2I operator +(Vector2I a, Vector2I b) => new(a.X + b.X, a.Y + b.Y);
+    public static Vector2I operator -(Vector2I a, Vector2I b) => new(a.X - b.X, a.Y - b.Y);
+    public static bool operator ==(Vector2I a, Vector2I b) => a.X == b.X && a.Y == b.Y;
+    public static bool operator !=(Vector2I a, Vector2I b) => !(a == b);
+    public bool Equals(Vector2I other) => X == other.X && Y == other.Y;
+    public override bool Equals(object? obj) => obj is Vector2I other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(X, Y);
     public static implicit operator Vector2(Vector2I v) => new(v.X, v.Y);
 }
 

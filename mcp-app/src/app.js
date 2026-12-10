@@ -1237,6 +1237,20 @@ function renderShop(st) {
     });
   }
 
+  const blitz = st.blitz_entries || [];
+  if (blitz.length) {
+    addSection("闪电战礼包");
+    blitz.forEach((b) => {
+      const tag = b.is_cursed ? ' <span class="p">[诅咒]</span>' : (b.is_rare ? ' <span class="y">[稀有]</span>' : "");
+      const tip = b.is_stocked !== false ? '<div class="tt">' + esc(b.title) + '</div><div class="td">' + esc(b.description || "") + "</div>" : "";
+      addShopRow(
+        { kind: "buy_blitz_entry", index: b.index, label: b.title, cost: b.cost },
+        '<span class="b">' + esc(b.title) + "</span>",
+        b.cost, b.is_stocked, esc(b.description || ""), tip, tag
+      );
+    });
+  }
+
   if (st.card_removal_cost != null) {
     addSection("服务");
     const avail = st.card_removal_available !== false;
@@ -1244,6 +1258,18 @@ function renderShop(st) {
       { kind: "remove_card", label: "移除卡牌" },
       '<span class="r">移除一张牌</span>',
       st.card_removal_cost, avail, "从牌组永久删除一张牌", "", ""
+    );
+  }
+
+  if (st.can_throw_foul_potion) {
+    addSection("特殊动作");
+    const foulDesc = st.is_fake_merchant
+      ? "向假商人投掷臭药水并开战，击杀后获得全部剩余假遗物 + 假地毯"
+      : "向商人投掷臭药水，获得 100 金币";
+    addShopRow(
+      { kind: "throw_foul_potion", label: "投掷臭药水" },
+      '<span class="p">投掷臭药水</span>',
+      0, true, foulDesc, '<div class="tt">投掷臭药水</div><div class="td">' + esc(foulDesc) + "</div>", ""
     );
   }
 
@@ -1255,6 +1281,61 @@ function renderShop(st) {
     '<span class="body"><span class="k">0.</span><span class="dim">离开商店 / leave</span></span>';
   leave.onclick = () => choose(-1);
   $("log").appendChild(leave);
+  trim();
+}
+
+function renderCrystalSphere(st) {
+  const tool = st.tool === "small" ? "small" : "big";
+  const rev = (st.revealed_items || []).map((it) => it.name).join(" · ");
+  line(
+    "event",
+    '水晶球占卜 · 剩余次数 <span class="y">' + (st.divination_count ?? 0) +
+    '</span> · 当前工具 <span class="b">' + (tool === "big" ? "大范围 3×3" : "小范围 1×1") +
+    "</span>" + (rev ? ' · 已发掘 <span class="g">' + esc(rev) + "</span>" : "") +
+    ' <span class="dim">(点击格子或输入 x,y；输入 tool 切换大小)</span>',
+    "t-reward"
+  );
+
+  const ctrl = document.createElement("div");
+  ctrl.className = "ln optline";
+  ctrl.innerHTML = '<span class="ts">' + now() + '</span><span class="tag t-event">[tool]</span>' +
+    '<span class="body"><span class="k">T.</span>切换范围 → <b>' + (tool === "big" ? "小范围 (1×1)" : "大范围 (3×3)") + "</b></span>";
+  ctrl.onclick = async () => {
+    const r = await api({ cmd: "action", action: "crystal_sphere_tool", args: { tool: tool === "big" ? "small" : "big" } });
+    await apply(r);
+  };
+  $("log").appendChild(ctrl);
+
+  const GLYPH = { hidden: "■", empty: "·", relic: "R", potion: "P", card: "C", gold: "$", curse: "!", item: "?" };
+  const CLS = { hidden: "dim", empty: "dim", relic: "y", potion: "p", card: "b", gold: "y", curse: "r", item: "g" };
+
+  const wrap = document.createElement("div");
+  wrap.className = "ln";
+  const body = document.createElement("span");
+  body.className = "body";
+  const gridEl = document.createElement("div");
+  gridEl.style.cssText = "display:inline-grid;grid-template-columns:repeat(" + (st.width || 11) + ",22px);gap:2px;margin:4px 0;font-family:var(--mono);font-size:12px;";
+  (st.rows || []).forEach((row) => {
+    row.forEach((cell) => {
+      const btn = document.createElement("span");
+      const k = cell.kind || (cell.hidden ? "hidden" : "empty");
+      btn.className = CLS[k] || "dim";
+      btn.textContent = GLYPH[k] || "·";
+      btn.title = "(" + cell.x + "," + cell.y + ") " + k;
+      btn.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:22px;height:20px;border:1px solid var(--border);border-radius:3px;cursor:pointer;user-select:none;" +
+        (cell.hidden ? "background:rgba(255,255,255,0.04);" : "background:transparent;");
+      btn.onclick = async () => {
+        userLine("divine (" + cell.x + "," + cell.y + ")");
+        const r = await api({ cmd: "action", action: "crystal_sphere_click", args: { x: cell.x, y: cell.y } });
+        await apply(r);
+      };
+      gridEl.appendChild(btn);
+    });
+  });
+  body.appendChild(gridEl);
+  wrap.innerHTML = '<span class="ts">' + now() + '</span><span class="tag t-event">[grid]</span>';
+  wrap.appendChild(body);
+  $("log").appendChild(wrap);
   trim();
 }
 
@@ -1496,6 +1577,7 @@ async function apply(st) {
         if (rw.kind === "gold") return '<span class="y">+' + rw.amount + "g</span>";
         if (rw.kind === "relic") return '<span class="y">遗物「' + esc(rw.name) + "」</span>";
         if (rw.kind === "potion") return '<span class="p">药水「' + esc(rw.name) + "」</span>";
+        if (rw.kind === "special_card") return '<span class="g">' + (rw.returned ? "取回被偷走的牌" : "特殊牌") + '「' + esc(rw.name) + "」</span>";
         return "";
       }).filter(Boolean).join(" · ");
       if (loot) line("reward", "战利品: " + loot, "t-reward");
@@ -1541,8 +1623,16 @@ async function apply(st) {
 
   if (d === "shop") {
     S.phase = "shop";
-    line("shop", "merchant", "t-io");
+    const title = st.shop_title || (st.is_blitz_shop ? "闪电战商店" : "merchant");
+    line("shop", esc(title) + (st.is_fake_merchant ? ' <span class="dim">· 假遗物商店（可购买或扔臭药水开战）</span>' : ""), "t-io");
     renderOptions(st, "shop");
+    renderPanel(st);
+    return;
+  }
+
+  if (d === "crystal_sphere") {
+    S.phase = "crystal_sphere";
+    renderCrystalSphere(st);
     renderPanel(st);
     return;
   }
@@ -1774,7 +1864,9 @@ async function choose(i) {
     if (act.kind === "buy_card") r = await api({ cmd: "action", action: "buy_card", args: { card_index: act.index } });
     else if (act.kind === "buy_relic") r = await api({ cmd: "action", action: "buy_relic", args: { relic_index: act.index } });
     else if (act.kind === "buy_potion") r = await api({ cmd: "action", action: "buy_potion", args: { potion_index: act.index } });
+    else if (act.kind === "buy_blitz_entry") r = await api({ cmd: "action", action: "buy_blitz_entry", args: { index: act.index } });
     else if (act.kind === "remove_card") r = await api({ cmd: "action", action: "remove_card" });
+    else if (act.kind === "throw_foul_potion") r = await api({ cmd: "action", action: "throw_foul_potion" });
     else return;
     await apply(r);
     return;
@@ -2632,6 +2724,19 @@ function runCommand(text) {
   if (playTgt && S.st?.decision === "combat_play") {
     play(Number(playTgt[1]) - 1, Number(playTgt[2]) - 1);
     return;
+  }
+
+  if (S.st?.decision === "crystal_sphere") {
+    if (/^\/?(tool|t|big|small)$/.test(low)) {
+      const nextTool = (low === "big" || low === "small") ? low : (S.st.tool === "big" ? "small" : "big");
+      send({ cmd: "action", action: "crystal_sphere_tool", args: { tool: nextTool } });
+      return;
+    }
+    const xy = t.match(/^\/?(\d{1,2})\s*[, ]\s*(\d{1,2})$/);
+    if (xy) {
+      send({ cmd: "action", action: "crystal_sphere_click", args: { x: Number(xy[1]), y: Number(xy[2]) } }, "divine (" + xy[1] + "," + xy[2] + ")");
+      return;
+    }
   }
 
   const dpMatch = low.match(/^\/?(?:dp|discard|drop)\s*(\d+)$/);

@@ -498,10 +498,26 @@ function buildLeftLines(leftW) {
       out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${fmtCard(c, T.targetIdx)}`);
     });
   } else if (dec === "card_reward") {
+    if (Array.isArray(st.rewards_collected) && st.rewards_collected.length) {
+      const loot = st.rewards_collected.map((rw) => {
+        if (rw.kind === "gold") return `+${rw.amount}g`;
+        if (rw.kind === "relic") return `遗物「${rw.name}」`;
+        if (rw.kind === "potion") return `药水「${rw.name}」`;
+        if (rw.kind === "special_card") return `${rw.returned ? "取回被偷走的牌" : "特殊牌"}「${rw.name}」`;
+        return "";
+      }).filter(Boolean).join(" · ");
+      if (loot) out.push(`${A.brightGreen}战利品: ${loot}${A.rst}`);
+    }
     out.push(`${A.bold}卡牌奖励 (1-3 选牌 · 0 跳过)${A.rst}`);
     (st.cards || []).forEach((c, i) => {
       const sel = i === T.cursor;
       out.push(`${sel ? A.brightYellow + "▸" + A.rst : " "} [${i + 1}] ${fmtCard(c)}`);
+    });
+  } else if (dec === "crystal_sphere") {
+    out.push(`${A.bold}${A.brightCyan}水晶球占卜${A.rst} 剩余 ${st.divination_count ?? 0} 次 · 工具: ${st.tool === "small" ? "小 1×1" : "大 3×3"}`);
+    const G = { hidden: "■", empty: "·", relic: "R", potion: "P", card: "C", gold: "$", curse: "!", item: "?" };
+    (st.rows || []).forEach((row, y) => {
+      out.push(` ${String(y).padStart(2, " ")} ` + row.map((c) => G[c.kind] || "·").join(" "));
     });
   } else {
     out.push(`${A.bold}当前阶段: ${dec}${A.rst}`);

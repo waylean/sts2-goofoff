@@ -234,8 +234,13 @@ public class RunSimulator
     private List<Reward>? _pendingRewards;
     private CardReward? _pendingCardReward;
     private readonly Queue<CardReward> _pendingCardRewardQueue = new();
+    private readonly Queue<Reward> _pendingInteractiveRewards = new();
+    private Task? _pendingBackgroundRewardTask;
+    private bool _fakeMerchantLeft;
     private List<CardRewardAlternative> _pendingCardAlternatives = new();
     private readonly List<PotionReward> _pendingPotionRewards = new();
+    private static readonly List<PotionReward> _pendingCustomPotionRewards = new();
+    internal static MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame? ActiveCrystalSphere;
     private List<Dictionary<string, object?>>? _lastTreasureLoot;
     private bool _rewardsProcessed;
     private int _goldBeforeCombat;
@@ -623,8 +628,13 @@ public class RunSimulator
             _rewardsProcessed = false;
             _pendingCardReward = null;
             _pendingCardRewardQueue.Clear();
+            _pendingInteractiveRewards.Clear();
+            _pendingBackgroundRewardTask = null;
+            _fakeMerchantLeft = false;
             _pendingCardAlternatives.Clear();
             _pendingPotionRewards.Clear();
+            lock (_pendingCustomPotionRewards) { _pendingCustomPotionRewards.Clear(); }
+            ActiveCrystalSphere = null;
             _pendingRewards = null;
             _lastCollectedRewards = null;
             _lastTreasureLoot = null;
@@ -2680,8 +2690,16 @@ public class RunSimulator
                     return DoBuyRelic(player, args);
                 case "buy_potion":
                     return DoBuyPotion(player, args);
+                case "buy_blitz_entry":
+                    return DoBuyBlitzEntry(player, args);
                 case "remove_card":
                     return DoRemoveCard(player);
+                case "throw_foul_potion":
+                    return DoThrowFoulPotion(player, args);
+                case "crystal_sphere_click":
+                    return DoCrystalSphereClick(player, args);
+                case "crystal_sphere_tool":
+                    return DoCrystalSphereTool(player, args);
                 case "select_bundle":
                     return DoSelectBundle(player, args);
                 case "select_cards":
@@ -2717,8 +2735,13 @@ public class RunSimulator
         _rewardsProcessed = false;
         _pendingCardReward = null;
         _pendingCardRewardQueue.Clear();
+        _pendingInteractiveRewards.Clear();
+        _pendingBackgroundRewardTask = null;
+        _fakeMerchantLeft = false;
         _pendingCardAlternatives.Clear();
         _pendingPotionRewards.Clear();
+        lock (_pendingCustomPotionRewards) { _pendingCustomPotionRewards.Clear(); }
+        ActiveCrystalSphere = null;
         _pendingRewards = null;
         _lastKnownHp = player.Creature?.CurrentHp ?? 0;
 
@@ -2926,14 +2949,31 @@ public class RunSimulator
         return list;
     }
 
+    private void DrainCustomPotionRewards()
+    {
+        lock (_pendingCustomPotionRewards)
+        {
+            if (_pendingCustomPotionRewards.Count > 0)
+            {
+                _pendingPotionRewards.AddRange(_pendingCustomPotionRewards);
+                _pendingCustomPotionRewards.Clear();
+            }
+        }
+    }
+
+    private bool HasAnyPendingPrompt =>
+        _cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null ||
+        (ActiveCrystalSphere != null && !ActiveCrystalSphere.IsFinished);
+
     private bool RunBackgroundWithSelectionYield(Func<Task> work, string label)
     {
         var task = Task.Run(work);
         for (int i = 0; i < 120; i++)
         {
             _syncCtx.Pump();
-            if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
+            if (HasAnyPendingPrompt)
             {
+                _pendingBackgroundRewardTask = task;
                 Log($"{label}: yielded for pending player selection");
                 return true;
             }
@@ -2945,7 +2985,30 @@ public class RunSimulator
         WaitForActionExecutor();
         if (task.IsFaulted && task.Exception != null)
             Log($"{label} faulted: {task.Exception.GetBaseException().Message}");
-        return _cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null;
+        if (HasAnyPendingPrompt && !task.IsCompleted)
+            _pendingBackgroundRewardTask = task;
+        return HasAnyPendingPrompt;
+    }
+
+    private void WaitForBackgroundRewardTask()
+    {
+        var task = _pendingBackgroundRewardTask;
+        if (task == null) return;
+        var deadline = Environment.TickCount64 + 3000;
+        while (!task.IsCompleted)
+        {
+            _syncCtx.Pump();
+            if (task.IsCompleted) break;
+            if (HasAnyPendingPrompt) return;
+            if (Environment.TickCount64 >= deadline) break;
+            Thread.Sleep(5);
+        }
+        if (task.IsCompleted)
+        {
+            _pendingBackgroundRewardTask = null;
+            _syncCtx.Pump();
+            WaitForActionExecutor();
+        }
     }
 
     private Dictionary<string, object?> DoSelectCardReward(Player player, Dictionary<string, object?>? args)
@@ -3135,15 +3198,32 @@ public class RunSimulator
         return DetectDecisionPoint();
     }
 
+    private bool IsInFakeMerchantEvent(out MegaCrit.Sts2.Core.Models.Events.FakeMerchant? fakeMerchant)
+    {
+        fakeMerchant = null;
+        if (_runState?.CurrentRoom is EventRoom)
+        {
+            var ev = RunManager.Instance.EventSynchronizer?.GetLocalEvent();
+            if (ev is MegaCrit.Sts2.Core.Models.Events.FakeMerchant fm && !fm.StartedFight && !_fakeMerchantLeft)
+            {
+                fakeMerchant = fm;
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Dictionary<string, object?> DoBuyRelic(Player player, Dictionary<string, object?>? args)
     {
-        if (_runState?.CurrentRoom is not MerchantRoom merchantRoom)
+        bool isFakeMerchant = IsInFakeMerchantEvent(out var fm);
+        if (_runState?.CurrentRoom is not MerchantRoom && !isFakeMerchant)
             return Error("Not in a shop");
         if (args == null || !args.ContainsKey("relic_index"))
             return Error("buy_relic requires 'relic_index'");
 
         var idx = Convert.ToInt32(args["relic_index"]);
-        var entries = RunManager.Instance.MerchantSynchronizer.GetLocalInventory().RelicEntries;
+        var inv = isFakeMerchant ? fm!.Inventory : RunManager.Instance.MerchantSynchronizer.GetLocalInventory();
+        var entries = inv.RelicEntries;
         if (idx < 0 || idx >= entries.Count) return Error($"Invalid relic index {idx}");
 
         var entry = entries[idx];
@@ -3158,7 +3238,6 @@ public class RunSimulator
             // Adroit, #80). Run the purchase on a background task and yield as soon as a
             // pending selection appears so the caller can resolve it; the background task
             // continues once the selector's TCS is fed by select_cards.
-            var inv = RunManager.Instance.MerchantSynchronizer.GetLocalInventory();
             var task = Task.Run(() => entry.OnTryPurchaseUnsynchronized(inv));
             for (int i = 0; i < 100; i++)
             {
@@ -3180,6 +3259,123 @@ public class RunSimulator
         catch (Exception ex) { return Error($"Buy relic failed: {ex.Message}"); }
 
         return DetectDecisionPoint();
+    }
+
+    private Dictionary<string, object?> DoBuyBlitzEntry(Player player, Dictionary<string, object?>? args)
+    {
+        if (_runState?.CurrentRoom is not MerchantRoom)
+            return Error("Not in a shop");
+        if (args == null || (!args.ContainsKey("index") && !args.ContainsKey("blitz_index")))
+            return Error("buy_blitz_entry requires 'index'");
+
+        var idx = Convert.ToInt32(args.ContainsKey("index") ? args["index"] : args["blitz_index"]);
+        var inv = RunManager.Instance.MerchantSynchronizer.GetLocalInventory();
+        var entries = inv?.BlitzEntries;
+        if (entries == null || idx < 0 || idx >= entries.Count)
+            return Error($"Invalid blitz entry index {idx}");
+
+        var entry = entries[idx];
+        if (!entry.IsStocked) return Error("Blitz entry already used or disabled");
+        if (player.Gold < entry.Cost) return Error("Not enough gold");
+
+        try
+        {
+            RunBackgroundWithSelectionYield(() => entry.OnTryPurchaseUnsynchronized(inv!), $"BuyBlitz:{entry.MerchantEntryType}");
+            DrainCustomPotionRewards();
+            Log($"Purchased blitz entry {idx}: {entry.MerchantEntryType}");
+        }
+        catch (Exception ex) { return Error($"Buy blitz entry failed: {ex.Message}"); }
+
+        return DetectDecisionPoint();
+    }
+
+    private Dictionary<string, object?> DoThrowFoulPotion(Player player, Dictionary<string, object?>? args)
+    {
+        var foul = player.Potions?.OfType<MegaCrit.Sts2.Core.Models.Potions.FoulPotion>().FirstOrDefault();
+        if (foul == null)
+            return Error("没有可用的臭药水");
+        return ExecuteFoulPotionInShopOrFakeMerchant(player, foul);
+    }
+
+    private Dictionary<string, object?> ExecuteFoulPotionInShopOrFakeMerchant(Player player, MegaCrit.Sts2.Core.Models.Potions.FoulPotion foul)
+    {
+        if (_runState?.CurrentRoom is MerchantRoom)
+        {
+            try
+            {
+                var goldAmount = foul.DynamicVars.Gold.BaseValue;
+                MegaCrit.Sts2.Core.Commands.PotionCmd.Discard(foul).GetAwaiter().GetResult();
+                MegaCrit.Sts2.Core.Commands.PlayerCmd.GainGold(goldAmount, player).GetAwaiter().GetResult();
+                _syncCtx.Pump();
+                Log($"Threw FoulPotion at Merchant: +{goldAmount}g");
+                return DetectDecisionPoint();
+            }
+            catch (Exception ex) { return Error($"使用臭药水失败: {ex.Message}"); }
+        }
+        if (IsInFakeMerchantEvent(out var fm) && fm != null)
+        {
+            try
+            {
+                MegaCrit.Sts2.Core.Commands.PotionCmd.Discard(foul).GetAwaiter().GetResult();
+                RunBackgroundWithSelectionYield(() => fm.FoulPotionThrown(foul), "FakeMerchantFoulPotion");
+                _syncCtx.Pump();
+                WaitForActionExecutor();
+                Log("Threw FoulPotion at FakeMerchant: entering combat");
+                return DetectDecisionPoint();
+            }
+            catch (Exception ex) { return Error($"向假商人投掷臭药水失败: {ex.Message}"); }
+        }
+        return Error("当前不在商店或假商人房间，无法投掷臭药水");
+    }
+
+    private Dictionary<string, object?> DoCrystalSphereTool(Player player, Dictionary<string, object?>? args)
+    {
+        var cs = ActiveCrystalSphere;
+        if (cs == null || cs.IsFinished)
+            return Error("No active Crystal Sphere minigame");
+        var toolStr = args != null && args.TryGetValue("tool", out var t) ? t?.ToString()?.ToLowerInvariant() : null;
+        var nextTool = toolStr == "small"
+            ? MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame.CrystalSphereToolType.Small
+            : toolStr == "big"
+                ? MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame.CrystalSphereToolType.Big
+                : (cs.CrystalSphereTool == MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame.CrystalSphereToolType.Big
+                    ? MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame.CrystalSphereToolType.Small
+                    : MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame.CrystalSphereToolType.Big);
+        cs.SetTool(nextTool);
+        return CrystalSphereState(player, cs);
+    }
+
+    private Dictionary<string, object?> DoCrystalSphereClick(Player player, Dictionary<string, object?>? args)
+    {
+        var cs = ActiveCrystalSphere;
+        if (cs == null || cs.IsFinished)
+            return Error("No active Crystal Sphere minigame");
+        if (args == null || !args.ContainsKey("x") || !args.ContainsKey("y"))
+            return Error("crystal_sphere_click requires 'x' and 'y'");
+        int x = Convert.ToInt32(args["x"]);
+        int y = Convert.ToInt32(args["y"]);
+        int w = cs.cells.GetLength(0);
+        int h = cs.cells.GetLength(1);
+        if (x < 0 || x >= w || y < 0 || y >= h)
+            return Error($"Invalid Crystal Sphere coord ({x},{y}), expected 0..{w - 1}, 0..{h - 1}");
+
+        try
+        {
+            cs.CellClicked(cs.cells[x, y]).GetAwaiter().GetResult();
+            _syncCtx.Pump();
+        }
+        catch (Exception ex) { return Error($"Crystal Sphere click failed: {ex.Message}"); }
+
+        if (cs.IsFinished)
+        {
+            ActiveCrystalSphere = null;
+            // PlayMinigame() continuation will now run CompleteMinigame() -> DoLocalCrystalSphereRewards
+            // which may open card_reward / card_select / pending potions via _pendingEventOptionTask.
+            WaitForEventOption();
+            DrainCustomPotionRewards();
+            return DetectDecisionPoint();
+        }
+        return CrystalSphereState(player, cs);
     }
 
     private Dictionary<string, object?> DoBuyPotion(Player player, Dictionary<string, object?>? args)
@@ -3289,19 +3485,23 @@ public class RunSimulator
         Log($"Card selection: indices [{string.Join(",", indices)}]");
         _cardSelector.ResolvePendingByIndices(indices);
         _syncCtx.Pump();
+        WaitForBackgroundRewardTask();
         WaitForActionExecutor();
 
-        // Extra wait for rest-site SMITH: the background ChooseLocalOption task
-        // needs time to complete the upgrade after card selection resolves.
+        // Extra wait for rest-site SMITH/COOK: the background ChooseLocalOption task
+        // needs time to complete the upgrade/removal after card selection resolves.
         if (_runState?.CurrentRoom is RestSiteRoom)
         {
             Thread.Sleep(200);
             _syncCtx.Pump();
             WaitForActionExecutor();
-            // Force to map after SMITH completes (same pattern as HEAL)
-            Log("Card selection in rest site (SMITH), forcing to map");
-            ForceToMap();
-            return MapSelectState();
+            DrainCustomPotionRewards();
+            if (!HasAnyPendingPrompt && _pendingCardReward == null && _pendingPotionRewards.Count == 0)
+            {
+                Log("Card selection in rest site complete, forcing to map");
+                ForceToMap();
+                return MapSelectState();
+            }
         }
 
         // Extra wait for shop card removal: the purchase task needs to finish
@@ -3323,6 +3523,7 @@ public class RunSimulator
             Log("Skipping card selection");
             _cardSelector.CancelPending();
             _syncCtx.Pump();
+            WaitForBackgroundRewardTask();
             WaitForActionExecutor();
         }
         return DetectDecisionPoint();
@@ -3338,6 +3539,14 @@ public class RunSimulator
         if (idx < 0 || idx >= potionsList.Count) return Error($"Invalid potion index {idx}");
         var potion = potionsList[idx];
         if (potion == null) return Error($"No potion at index {idx}");
+
+        // FoulPotion outside combat targets Merchant or FakeMerchant via Godot button check,
+        // which is null in headless — route directly to the authentic shop/FakeMerchant effect.
+        if (!CombatManager.Instance.IsInProgress && potion is MegaCrit.Sts2.Core.Models.Potions.FoulPotion foulPotion)
+        {
+            if (_runState?.CurrentRoom is MerchantRoom || IsInFakeMerchantEvent(out _))
+                return ExecuteFoulPotionInShopOrFakeMerchant(player, foulPotion);
+        }
 
         // Enforce PotionUsage rules cleanly so out-of-combat clicks NEVER destroy CombatOnly potions
         if (potion.Usage == MegaCrit.Sts2.Core.Entities.Potions.PotionUsage.Automatic)
@@ -3423,6 +3632,14 @@ public class RunSimulator
         var potion = potionsList[idx];
         if (potion == null) return Error($"No potion at index {idx}");
 
+        // FoulPotion outside combat targets Merchant or FakeMerchant via Godot button check,
+        // which is null in headless — route directly to the authentic shop/FakeMerchant effect.
+        if (!CombatManager.Instance.IsInProgress && potion is MegaCrit.Sts2.Core.Models.Potions.FoulPotion foulPotion)
+        {
+            if (_runState?.CurrentRoom is MerchantRoom || IsInFakeMerchantEvent(out _))
+                return ExecuteFoulPotionInShopOrFakeMerchant(player, foulPotion);
+        }
+
         MegaCrit.Sts2.Core.Commands.PotionCmd.Discard(potion).GetAwaiter().GetResult();
         _syncCtx.Pump();
         return DetectDecisionPoint();
@@ -3469,7 +3686,8 @@ public class RunSimulator
                 Log($"Rest site ChooseLocalOption failed: {ex.Message}");
             }
 
-            if (!_cardSelector.HasPending && !_cardSelector.HasPendingReward && _pendingBundles == null)
+            DrainCustomPotionRewards();
+            if (!HasAnyPendingPrompt && _pendingCardReward == null && _pendingPotionRewards.Count == 0)
             {
                 Log("Rest site: option chosen (non-prompt), waiting for action then forcing to map");
                 WaitForActionExecutor();
@@ -3477,8 +3695,13 @@ public class RunSimulator
                 Thread.Sleep(200);
                 _syncCtx.Pump();
                 WaitForActionExecutor();
-                ForceToMap();
-                return MapSelectState();
+                DrainCustomPotionRewards();
+                // Re-check in case DreamCatcher or another HealRestSiteOption reward yielded during wait
+                if (!HasAnyPendingPrompt && _pendingCardReward == null && _pendingPotionRewards.Count == 0)
+                {
+                    ForceToMap();
+                    return MapSelectState();
+                }
             }
         }
         else if (_runState?.CurrentRoom is EventRoom)
@@ -3524,6 +3747,23 @@ public class RunSimulator
     private Dictionary<string, object?> DoLeaveRoom(Player player)
     {
         Log("Leaving room");
+        // MerchantRoom.Exit() skips OnMerchantExited() in TestMode; clean up explicitly.
+        if (_runState?.CurrentRoom is MerchantRoom)
+        {
+            try { RunManager.Instance.MerchantSynchronizer.OnMerchantExited(); } catch { }
+        }
+        else if (IsInFakeMerchantEvent(out var fm) && fm != null)
+        {
+            _fakeMerchantLeft = true;
+            try { RunManager.Instance.MerchantSynchronizer.OnMerchantExited(); } catch { }
+            try
+            {
+                var setFin = typeof(EventModel).GetMethod("SetEventFinished",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                setFin?.Invoke(fm, new object[] { new LocString("events", "FAKE_MERCHANT.title") });
+            }
+            catch { }
+        }
         try { RunManager.Instance.ProceedFromTerminalRewardsScreen(); }
         catch { }
         _syncCtx.Pump();
@@ -3651,6 +3891,8 @@ public class RunSimulator
             return Error("No run in progress");
 
         WaitForEventOption();
+        WaitForBackgroundRewardTask();
+        DrainCustomPotionRewards();
 
         var player = _runState.Players[0];
 
@@ -3665,6 +3907,12 @@ public class RunSimulator
         if (player.Creature != null && player.Creature.IsDead)
         {
             return GameOverState(false);
+        }
+
+        // Check active Crystal Sphere minigame (captured by Harmony prefix on NCrystalSphereScreen.ShowScreen)
+        if (ActiveCrystalSphere != null && !ActiveCrystalSphere.IsFinished)
+        {
+            return CrystalSphereState(player, ActiveCrystalSphere);
         }
 
         // Check if there's a pending bundle selection (Scroll Boxes: pick 1 of N packs)
@@ -4332,6 +4580,17 @@ public class RunSimulator
         return result;
     }
 
+    private static void FlattenRewards(IEnumerable<Reward> source, List<Reward> dest)
+    {
+        foreach (var r in source)
+        {
+            if (r is LinkedRewardSet lrs)
+                FlattenRewards(lrs.Rewards, dest);
+            else
+                dest.Add(r);
+        }
+    }
+
     private Dictionary<string, object?> DetectPostCombatState(Player player, CombatRoom combatRoom)
     {
         Log($"Post-combat: RoomType={combatRoom.RoomType}, IsPreFinished={combatRoom.IsPreFinished}");
@@ -4343,34 +4602,42 @@ public class RunSimulator
             _goldBeforeCombat = player.Gold;
             try
             {
-                var rewardsSet = new RewardsSet(player).WithRewardsFromRoom(combatRoom);
+                bool shouldGive = combatRoom.Encounter?.ShouldGiveRewards ?? true;
+                var rewardsSet = shouldGive
+                    ? new RewardsSet(player).WithRewardsFromRoom(combatRoom)
+                    : new RewardsSet(player).EmptyForRoom(combatRoom);
                 // build 23372702: GenerateWithoutOffering() now returns Task (void);
                 // generated rewards live on rewardsSet.Rewards afterwards.
                 rewardsSet.GenerateWithoutOffering().GetAwaiter().GetResult();
-                var rewards = rewardsSet.Rewards;
+                // Trigger BeforeCombatRewardOffered (e.g. LastingCandy increments CombatRewardsSeen here).
+                if (shouldGive && _runState != null)
+                {
+                    try { MegaCrit.Sts2.Core.Hooks.Hook.BeforeCombatRewardOffered(rewardsSet, _runState, combatRoom).GetAwaiter().GetResult(); }
+                    catch (Exception ex) { Log($"BeforeCombatRewardOffered: {ex.Message}"); }
+                }
+                var flatRewards = new List<Reward>();
+                FlattenRewards(rewardsSet.Rewards, flatRewards);
                 _syncCtx.Pump();
 
-                // Auto-collect gold & relics (safely yielding if a relic triggers card_select/reward),
-                // collect potions only if a slot is open (otherwise queue for manual discard+claim),
-                // and queue ALL CardRewards (e.g. PrayerWheel drops 2+ CardRewards!)
+                // Auto-collect gold, relics, and SpecialCardRewards (e.g. ThievingHopper stolen card return,
+                // LanternKey), queue interactive rewards (CardRemovalReward from ForbiddenGrimoirePower,
+                // CardUpgradeReward, or remaining relics if an earlier relic yields), collect potions only
+                // if a slot is open, and queue ALL CardRewards (e.g. PrayerWheel drops 2+ CardRewards!).
                 var cardRewards = new List<CardReward>();
                 var collected = new List<Dictionary<string, object?>>();
                 var relicsBefore = player.Relics?.Select(r => r.Id.Entry).ToList() ?? new List<string>();
                 var potionsBefore = player.Potions?.Where(p => p != null).Select(p => p.Id.Entry).ToList() ?? new List<string>();
-                bool yieldedByRelic = false;
-                foreach (var reward in rewards)
+                _pendingInteractiveRewards.Clear();
+                bool yieldedNow = false;
+                for (int riIdx = 0; riIdx < flatRewards.Count; riIdx++)
                 {
-                    if (reward is GoldReward)
+                    var reward = flatRewards[riIdx];
+                    if (reward is CardReward cr)
                     {
-                        try { reward.SelectUnsynchronized().GetAwaiter().GetResult(); _syncCtx.Pump(); }
-                        catch (Exception ex) { Log($"Auto-collect gold: {ex.Message}"); }
+                        cardRewards.Add(cr);
+                        continue;
                     }
-                    else if (reward is MegaCrit.Sts2.Core.Rewards.RelicReward)
-                    {
-                        if (RunBackgroundWithSelectionYield(() => reward.SelectUnsynchronized(), "PostCombatRelicReward"))
-                            yieldedByRelic = true;
-                    }
-                    else if (reward is MegaCrit.Sts2.Core.Rewards.PotionReward pr)
+                    if (reward is MegaCrit.Sts2.Core.Rewards.PotionReward pr)
                     {
                         try { if (!pr.IsPopulated) pr.Populate(); } catch { }
                         if (player.HasOpenPotionSlots)
@@ -4382,10 +4649,51 @@ public class RunSimulator
                         {
                             _pendingPotionRewards.Add(pr);
                         }
+                        continue;
                     }
-                    else if (reward is CardReward cr)
+                    if (reward is CardRemovalReward || reward is CardUpgradeReward)
                     {
-                        cardRewards.Add(cr);
+                        _pendingInteractiveRewards.Enqueue(reward);
+                        continue;
+                    }
+                    if (yieldedNow)
+                    {
+                        // A previous reward yielded for player input — defer remaining auto-collect
+                        // rewards so they execute cleanly after that prompt resolves.
+                        _pendingInteractiveRewards.Enqueue(reward);
+                        continue;
+                    }
+                    if (reward is GoldReward)
+                    {
+                        try { reward.SelectUnsynchronized().GetAwaiter().GetResult(); _syncCtx.Pump(); }
+                        catch (Exception ex) { Log($"Auto-collect gold: {ex.Message}"); }
+                    }
+                    else if (reward is SpecialCardReward scr)
+                    {
+                        var spCard = GetField(scr, "_card") as CardModel;
+                        bool isStolenReturn = false;
+                        try
+                        {
+                            var srcId = GetField(scr, "_customDescriptionEncounterSourceId");
+                            isStolenReturn = srcId != null && srcId.ToString()!.Contains("THIEVING_HOPPER", StringComparison.OrdinalIgnoreCase);
+                        }
+                        catch { }
+                        if (RunBackgroundWithSelectionYield(() => scr.SelectUnsynchronized(), "PostCombatSpecialCardReward"))
+                            yieldedNow = true;
+                        if (spCard != null)
+                        {
+                            collected.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "special_card",
+                                ["name"] = _loc.Card(spCard.Id.Entry) + (spCard.IsUpgraded ? "+" : ""),
+                                ["returned"] = isStolenReturn,
+                            });
+                        }
+                    }
+                    else if (reward is MegaCrit.Sts2.Core.Rewards.RelicReward)
+                    {
+                        if (RunBackgroundWithSelectionYield(() => reward.SelectUnsynchronized(), "PostCombatRelicReward"))
+                            yieldedNow = true;
                     }
                 }
                 int goldDiff = player.Gold - _goldBeforeCombat;
@@ -4402,9 +4710,16 @@ public class RunSimulator
                 _pendingCardRewardQueue.Clear();
                 foreach (var cr in cardRewards) _pendingCardRewardQueue.Enqueue(cr);
                 AdvancePendingCardReward();
-                _pendingRewards = rewards;
+                _pendingRewards = flatRewards;
 
-                if (yieldedByRelic)
+                DrainCustomPotionRewards();
+                if (yieldedNow || HasAnyPendingPrompt)
+                {
+                    return DetectDecisionPoint();
+                }
+
+                // Drain queued interactive rewards (e.g. ForbiddenGrimoirePower CardRemovalReward)
+                if (DrainNextInteractiveReward())
                 {
                     return DetectDecisionPoint();
                 }
@@ -4417,6 +4732,14 @@ public class RunSimulator
                 _pendingRewards = null;
             }
             catch (Exception ex) { Log($"Generate rewards: {ex.Message}"); }
+        }
+
+        // Drain any remaining interactive post-combat rewards (e.g. ForbiddenGrimoirePower CardRemovalReward,
+        // CardUpgradeReward, or deferred RelicRewards) before finishing the combat room.
+        if (_pendingInteractiveRewards.Count > 0)
+        {
+            if (DrainNextInteractiveReward())
+                return DetectDecisionPoint();
         }
 
         // If additional queued card rewards or uncollected full-slot potions remain, keep presenting them
@@ -4439,9 +4762,43 @@ public class RunSimulator
             return AdvanceAfterBossDefeat();
         }
 
+        // Event combat with ShouldResumeParentEventAfterCombat=true (e.g. BattlewornDummy):
+        // pop CombatRoom and call EventRoom.Resume(combatRoom) instead of skipping to map!
+        if (combatRoom.ShouldResumeParentEventAfterCombat && _runState != null && _runState.CurrentRoomCount > 1)
+        {
+            Log("Post-combat: resuming parent event room (ShouldResumeParentEventAfterCombat=true)");
+            try
+            {
+                RunBackgroundWithSelectionYield(
+                    () => RunManager.Instance.ProceedFromTerminalRewardsScreenAsync(),
+                    "ResumeParentEventAfterCombat");
+                DrainCustomPotionRewards();
+            }
+            catch (Exception ex) { Log($"Resume parent event failed: {ex.Message}"); }
+            return DetectDecisionPoint();
+        }
+
         // Normal → go to map
         ForceToMap();
         return MapSelectState();
+    }
+
+    private bool DrainNextInteractiveReward()
+    {
+        while (_pendingInteractiveRewards.Count > 0)
+        {
+            var rw = _pendingInteractiveRewards.Dequeue();
+            if (rw is GoldReward)
+            {
+                try { rw.SelectUnsynchronized().GetAwaiter().GetResult(); _syncCtx.Pump(); }
+                catch (Exception ex) { Log($"Deferred gold: {ex.Message}"); }
+                continue;
+            }
+            if (RunBackgroundWithSelectionYield(() => rw.SelectUnsynchronized(), $"InteractiveReward:{rw.GetType().Name}"))
+                return true;
+            DrainCustomPotionRewards();
+        }
+        return false;
     }
 
     private Dictionary<string, object?> CardRewardState(Player player, CombatRoom? combatRoom)
@@ -4540,6 +4897,14 @@ public class RunSimulator
     {
         var localEvent = RunManager.Instance.EventSynchronizer?.GetLocalEvent();
         _syncCtx.Pump();
+
+        // FakeMerchant is a Custom-layout event whose GenerateInitialOptions() is empty, so
+        // EventModel marks IsFinished=true immediately; keep it open as a shop until the player
+        // leaves or triggers the fight with FoulPotion!
+        if (localEvent is MegaCrit.Sts2.Core.Models.Events.FakeMerchant fm && !fm.StartedFight && !_fakeMerchantLeft)
+        {
+            return FakeMerchantShopState(fm, _runState!.Players[0]);
+        }
 
         // If event is finished, proceed to map
         if (localEvent == null || localEvent.IsFinished)
@@ -4858,7 +5223,53 @@ public class RunSimulator
             };
         }).ToList();
 
-        var removal = RunManager.Instance.MerchantSynchronizer.GetLocalInventory().CardRemovalEntry;
+        var removal = inv.CardRemovalEntry;
+        bool hasFoulPotion = player.Potions?.Any(p => p is MegaCrit.Sts2.Core.Models.Potions.FoulPotion) ?? false;
+
+        var blitzEntries = (inv.BlitzEntries ?? (IReadOnlyList<MegaCrit.Sts2.Core.Entities.Merchant.BlitzMerchantEntry>)Array.Empty<MegaCrit.Sts2.Core.Entities.Merchant.BlitzMerchantEntry>())
+            .Select((e, i) =>
+            {
+                string title = e.MerchantEntryType.ToString();
+                string desc = "";
+                try
+                {
+                    var t = _loc.Bilingual(e.Title.LocTable, e.Title.LocEntryKey);
+                    if (!string.IsNullOrEmpty(t) && t != e.Title.LocEntryKey) title = t;
+                    if (e.Title.Variables != null)
+                    {
+                        foreach (var kv in e.Title.Variables)
+                        {
+                            string? val = null;
+                            if (kv.Value is LocString ls)
+                            {
+                                var tr = _loc.Bilingual(ls.LocTable, ls.LocEntryKey);
+                                val = (!string.IsNullOrEmpty(tr) && tr != ls.LocEntryKey) ? tr : ls.GetFormattedText();
+                            }
+                            else if (kv.Value != null) val = kv.Value.ToString();
+                            if (!string.IsNullOrEmpty(val))
+                                title = title.Replace("{" + kv.Key + "}", val);
+                        }
+                    }
+                }
+                catch { }
+                try
+                {
+                    var d = _loc.Bilingual(e.Description.LocTable, e.Description.LocEntryKey);
+                    if (!string.IsNullOrEmpty(d) && d != e.Description.LocEntryKey) desc = d;
+                }
+                catch { }
+                return new Dictionary<string, object?>
+                {
+                    ["index"] = i,
+                    ["type"] = e.MerchantEntryType.ToString(),
+                    ["title"] = title,
+                    ["description"] = desc,
+                    ["cost"] = e.Cost,
+                    ["is_stocked"] = e.IsStocked,
+                    ["is_cursed"] = e.IsCursed,
+                    ["is_rare"] = e.IsRare,
+                };
+            }).ToList();
 
         return new Dictionary<string, object?>
         {
@@ -4868,8 +5279,121 @@ public class RunSimulator
             ["cards"] = cards,
             ["relics"] = relics,
             ["potions"] = potions,
+            ["blitz_entries"] = blitzEntries.Count > 0 ? blitzEntries : null,
+            ["is_blitz_shop"] = blitzEntries.Count > 0,
             ["card_removal_cost"] = removal?.Cost,
             ["card_removal_available"] = removal?.IsStocked ?? false,
+            ["can_throw_foul_potion"] = hasFoulPotion,
+            ["player"] = PlayerSummary(player),
+        };
+    }
+
+    private Dictionary<string, object?> FakeMerchantShopState(MegaCrit.Sts2.Core.Models.Events.FakeMerchant fm, Player player)
+    {
+        var inv = fm.Inventory;
+        var relics = (inv?.RelicEntries ?? (IReadOnlyList<MegaCrit.Sts2.Core.Entities.Merchant.MerchantRelicEntry>)Array.Empty<MegaCrit.Sts2.Core.Entities.Merchant.MerchantRelicEntry>())
+            .Select((e, i) =>
+            {
+                var rVars = new Dictionary<string, object?>();
+                try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) rVars[dv.Name] = (int)dv.BaseValue; } catch { }
+                return new Dictionary<string, object?>
+                {
+                    ["index"] = i,
+                    ["name"] = e.Model != null ? _loc.Relic(e.Model.Id.Entry) : "已售出",
+                    ["description"] = e.Model != null ? _loc.Bilingual("relics", e.Model.Id.Entry + ".description") : "",
+                    ["vars"] = rVars.Count > 0 ? rVars : null,
+                    ["cost"] = e.Cost,
+                    ["is_stocked"] = e.IsStocked,
+                };
+            }).ToList();
+
+        bool hasFoulPotion = player.Potions?.Any(p => p is MegaCrit.Sts2.Core.Models.Potions.FoulPotion) ?? false;
+        return new Dictionary<string, object?>
+        {
+            ["type"] = "decision",
+            ["decision"] = "shop",
+            ["is_fake_merchant"] = true,
+            ["shop_title"] = _loc.Event("FAKE_MERCHANT"),
+            ["context"] = RunContext(),
+            ["cards"] = new List<Dictionary<string, object?>>(),
+            ["relics"] = relics,
+            ["potions"] = new List<Dictionary<string, object?>>(),
+            ["card_removal_cost"] = null,
+            ["card_removal_available"] = false,
+            ["can_throw_foul_potion"] = hasFoulPotion,
+            ["player"] = PlayerSummary(player),
+        };
+    }
+
+    private static object? GetField(object obj, string name)
+    {
+        var t = obj.GetType();
+        while (t != null)
+        {
+            var f = t.GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            if (f != null) return f.GetValue(obj);
+            t = t.BaseType;
+        }
+        return null;
+    }
+
+    private Dictionary<string, object?> CrystalSphereState(Player player, MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame cs)
+    {
+        int w = cs.cells.GetLength(0);
+        int h = cs.cells.GetLength(1);
+        var revealedItems = (GetField(cs, "_revealed") as System.Collections.IEnumerable)?
+            .Cast<MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereItem>()
+            .ToHashSet() ?? new HashSet<MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereItem>();
+
+        string ClassifyItem(MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereItem? it)
+        {
+            if (it == null) return "empty";
+            var tn = it.GetType().Name;
+            if (tn.Contains("Relic")) return "relic";
+            if (tn.Contains("Potion")) return "potion";
+            if (tn.Contains("Card")) return "card";
+            if (tn.Contains("Curse")) return "curse";
+            if (tn.Contains("Gold")) return "gold";
+            return "item";
+        }
+
+        var rows = new List<List<Dictionary<string, object?>>>();
+        for (int y = 0; y < h; y++)
+        {
+            var row = new List<Dictionary<string, object?>>();
+            for (int x = 0; x < w; x++)
+            {
+                var cell = cs.cells[x, y];
+                string kind = cell.IsHidden ? "hidden" : ClassifyItem(cell.Item);
+                row.Add(new Dictionary<string, object?>
+                {
+                    ["x"] = x,
+                    ["y"] = y,
+                    ["hidden"] = cell.IsHidden,
+                    ["kind"] = kind,
+                    ["revealed"] = cell.Item != null && revealedItems.Contains(cell.Item),
+                });
+            }
+            rows.Add(row);
+        }
+
+        var revealedList = revealedItems.Select(it => new Dictionary<string, object?>
+        {
+            ["kind"] = ClassifyItem(it),
+            ["name"] = it.GetType().Name.Replace("CrystalSphere", ""),
+        }).ToList();
+
+        return new Dictionary<string, object?>
+        {
+            ["type"] = "decision",
+            ["decision"] = "crystal_sphere",
+            ["context"] = RunContext(),
+            ["width"] = w,
+            ["height"] = h,
+            ["divination_count"] = cs.DivinationCount,
+            ["tool"] = cs.CrystalSphereTool == MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame.CrystalSphereToolType.Small ? "small" : "big",
+            ["rows"] = rows,
+            ["revealed_items"] = revealedList,
             ["player"] = PlayerSummary(player),
         };
     }
@@ -5033,7 +5557,8 @@ public class RunSimulator
             _syncCtx.Pump();
             if (task.IsCompleted) break;
             if (_cardSelector.HasPending || _cardSelector.HasPendingReward ||
-                (_pendingBundles != null && _pendingBundleTcs != null && !_pendingBundleTcs.Task.IsCompleted))
+                (_pendingBundles != null && _pendingBundleTcs != null && !_pendingBundleTcs.Task.IsCompleted) ||
+                (ActiveCrystalSphere != null && !ActiveCrystalSphere.IsFinished))
                 return;
             if (Environment.TickCount64 >= deadline)
                 throw new TimeoutException("Event option did not finish or reach a selection within 3 seconds");
@@ -5295,6 +5820,10 @@ public class RunSimulator
         // moves (e.g. BygoneEffigy.WakeMove) NRE in headless and break the enemy turn.
         PatchTalkCmd();
 
+        // Patch TestMode.IsOn gameplay divergences (CallingBell / Cauldron hardcoded test drops)
+        // and capture Godot-only minigame screens (CrystalSphere) for headless interaction.
+        PatchHeadlessDivergences();
+
         // Initialize localization system (needed for events, cards, etc.)
         InitLocManager();
 
@@ -5327,7 +5856,15 @@ public class RunSimulator
         {
             var synchronizer = RunManager.Instance.RewardsSetSynchronizer;
             foreach (var reward in set.Rewards)
+            {
+                if (reward is PotionReward pr && !set.Player.HasOpenPotionSlots)
+                {
+                    try { if (!pr.IsPopulated) pr.Populate(); } catch { }
+                    lock (_pendingCustomPotionRewards) { _pendingCustomPotionRewards.Add(pr); }
+                    continue;
+                }
                 await synchronizer.SelectLocalReward(reward);
+            }
             if (!synchronizer.IsRewardsSetCompleted(set))
                 synchronizer.SkipLocalRewardsSet();
         };
@@ -5449,6 +5986,51 @@ public class RunSimulator
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[WARN] Failed to patch TalkCmd.Play: {ex.Message}");
+        }
+    }
+
+    private static void PatchHeadlessDivergences()
+    {
+        try
+        {
+            var harmony = new Harmony("sts2headless.parity");
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+
+            // 1. CallingBell.GenerateRewards: bypass TestMode.IsOn hardcoded Anchor/GremlinHorn/MummifiedHand
+            var cbMethod = typeof(MegaCrit.Sts2.Core.Models.Relics.CallingBell).GetMethod("GenerateRewards", flags);
+            var cbPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.CallingBellGenerateRewardsPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (cbMethod != null && cbPrefix != null)
+            {
+                harmony.Patch(cbMethod, new HarmonyMethod(cbPrefix));
+                Console.Error.WriteLine("[INFO] Patched CallingBell.GenerateRewards() for authentic random relics");
+            }
+
+            // 2. Cauldron.GenerateRewards: bypass TestMode.IsOn hardcoded 5 test potions
+            var caMethod = typeof(MegaCrit.Sts2.Core.Models.Relics.Cauldron).GetMethod("GenerateRewards", flags);
+            var caPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.CauldronGenerateRewardsPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (caMethod != null && caPrefix != null)
+            {
+                harmony.Patch(caMethod, new HarmonyMethod(caPrefix));
+                Console.Error.WriteLine("[INFO] Patched Cauldron.GenerateRewards() for authentic random potions");
+            }
+
+            // 3. NCrystalSphereScreen.ShowScreen: capture minigame instance without Godot scene tree
+            var csType = typeof(CombatManager).Assembly.GetType("MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere.NCrystalSphereScreen");
+            var csMethod = csType?.GetMethod("ShowScreen",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            var csPrefix = typeof(YieldPatches).GetMethod(nameof(YieldPatches.CrystalSphereShowScreenPrefix),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+            if (csMethod != null && csPrefix != null)
+            {
+                harmony.Patch(csMethod, new HarmonyMethod(csPrefix));
+                Console.Error.WriteLine("[INFO] Patched NCrystalSphereScreen.ShowScreen() for headless Crystal Sphere minigame");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[WARN] Failed to patch headless divergences: {ex.Message}");
         }
     }
 
@@ -5654,6 +6236,40 @@ public class RunSimulator
         {
             __result = null;
             return false; // Skip original method
+        }
+
+        public static bool CallingBellGenerateRewardsPrefix(
+            MegaCrit.Sts2.Core.Models.Relics.CallingBell __instance,
+            ref List<Reward> __result)
+        {
+            __result = new List<Reward>(3)
+            {
+                new RelicReward(MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Common, __instance.Owner),
+                new RelicReward(MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Uncommon, __instance.Owner),
+                new RelicReward(MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Rare, __instance.Owner),
+            };
+            return false;
+        }
+
+        public static bool CauldronGenerateRewardsPrefix(
+            MegaCrit.Sts2.Core.Models.Relics.Cauldron __instance,
+            ref List<Reward> __result)
+        {
+            int count = __instance.DynamicVars["Potions"].IntValue;
+            var list = new List<Reward>(count);
+            for (int i = 0; i < count; i++)
+                list.Add(new PotionReward(__instance.Owner));
+            __result = list;
+            return false;
+        }
+
+        public static bool CrystalSphereShowScreenPrefix(
+            MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame grid,
+            ref MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere.NCrystalSphereScreen? __result)
+        {
+            RunSimulator.ActiveCrystalSphere = grid;
+            __result = null;
+            return false;
         }
     }
 
@@ -6223,8 +6839,13 @@ public class RunSimulator
             _lastCollectedRewards = null;
             _pendingCardReward = null;
             _pendingCardRewardQueue.Clear();
+            _pendingInteractiveRewards.Clear();
+            _pendingBackgroundRewardTask = null;
+            _fakeMerchantLeft = false;
             _pendingCardAlternatives.Clear();
             _pendingPotionRewards.Clear();
+            lock (_pendingCustomPotionRewards) { _pendingCustomPotionRewards.Clear(); }
+            ActiveCrystalSphere = null;
             _lastTreasureLoot = null;
             LocPatches.RunEndedFlag = false;
             LocPatches.RunEndedVictory = false;

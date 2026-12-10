@@ -5,12 +5,15 @@ public class CanvasItem : Node
 {
     public Color Modulate { get; set; } = Color.White;
     public Color SelfModulate { get; set; } = Color.White;
+    public Material? Material { get; set; }
     public void SetModulate(Color value) => Modulate = value;
     public void SetSelfModulate(Color value) => SelfModulate = value;
     public bool Visible { get; set; } = true;
+    public void SetVisible(bool visible) => Visible = visible;
     public virtual void Show() => Visible = true;
     public virtual void Hide() => Visible = false;
     public bool IsVisibleInTree() => Visible;
+    public void MoveToFront() { }
     public Tween CreateTween() => new Tween();
     public Rect2 GetViewportRect() => new Rect2(Vector2.Zero, new Vector2(1920, 1080));
 }
@@ -21,6 +24,8 @@ public class Control : CanvasItem
     public enum FocusModeEnum { None, Click, All }
     public enum MouseFilterEnum { Stop, Pass, Ignore }
     public enum LayoutPreset { TopLeft, TopRight, BottomLeft, BottomRight, FullRect }
+    public enum LayoutDirectionEnum { Inherited, ApplicationLocale, Ltr, Rtl, SystemLocale, Max }
+    public enum TextDirection { Inherited, Auto, Ltr, Rtl }
 
     public new class MethodName : Node.MethodName { }
     public new class PropertyName : Node.PropertyName { }
@@ -42,8 +47,18 @@ public class Control : CanvasItem
     public Vector2 PivotOffset { get; set; }
     public FocusModeEnum FocusMode { get; set; }
     public MouseFilterEnum MouseFilter { get; set; }
+    public LayoutDirectionEnum LayoutDirection { get; set; }
+    public NodePath FocusNeighborTop { get; set; } = "";
+    public NodePath FocusNeighborBottom { get; set; } = "";
+    public NodePath FocusNeighborLeft { get; set; } = "";
+    public NodePath FocusNeighborRight { get; set; } = "";
     public string TooltipText { get; set; } = "";
 
+    public void SetFocusMode(FocusModeEnum mode) => FocusMode = mode;
+    public void SetAnchorsPreset(LayoutPreset preset, bool keepOffsets = false) { }
+    public void AddThemeConstantOverride(StringName name, int constant) { }
+    public void AddThemeFontOverride(StringName name, Font font) { }
+    public int GetThemeConstant(StringName name, StringName? themeType = null) => 0;
     public Rect2 GetViewportRect() => new Rect2(0, 0, 1920, 1080);
     public void GrabFocus() { }
     public void ReleaseFocus() { }
@@ -77,6 +92,7 @@ public class Node2D : CanvasItem
 public class Resource : GodotObject
 {
     public string ResourcePath { get; set; } = "";
+    public Resource Duplicate(bool subresources = false) => this;
     public class MethodName { }
     public class PropertyName { }
     public class SignalName { }
@@ -91,7 +107,10 @@ public class PackedScene : Resource
 }
 
 // Texture types
-public class Texture2D : Resource { }
+public class Texture2D : Resource
+{
+    public virtual Vector2 GetSize() => Vector2.Zero;
+}
 public class CompressedTexture2D : Texture2D { }
 public class AtlasTexture : Texture2D
 {
@@ -177,10 +196,12 @@ public class IntervalTweener { }
 // UI Controls
 public class TextureRect : Control
 {
+    public enum ExpandModeEnum { KeepSize, IgnoreSize, FitWidth, FitWidthProportional, FitHeight, FitHeightProportional }
     public new class MethodName : Control.MethodName { }
     public new class PropertyName : Control.PropertyName { }
     public new class SignalName : Control.SignalName { }
     public Texture2D? Texture { get; set; }
+    public ExpandModeEnum ExpandMode { get; set; }
 }
 
 public class ColorRect : Control
@@ -210,11 +231,18 @@ public class SubViewport : Viewport { }
 public class Label : Control
 {
     public string Text { get; set; } = "";
+    public HorizontalAlignment HorizontalAlignment { get; set; }
+    public Control.TextDirection TextDirection { get; set; }
 }
 
 public class RichTextLabel : Control
 {
+    public new class MethodName : Control.MethodName { }
+    public new class PropertyName : Control.PropertyName { }
+    public new class SignalName : Control.SignalName { }
     public string Text { get; set; } = "";
+    public HorizontalAlignment HorizontalAlignment { get; set; }
+    public Control.TextDirection TextDirection { get; set; }
     public void Clear() { Text = ""; }
     public void AppendText(string text) { Text += text; }
     public void AddText(string text) { Text += text; }
@@ -331,6 +359,11 @@ public class InputEventMouseButton : InputEvent
 {
     public Vector2 Position { get; set; }
     public Vector2 GlobalPosition { get; set; }
+    public MouseButton ButtonIndex { get; set; }
+}
+public class InputEventPanGesture : InputEvent
+{
+    public Vector2 Delta { get; set; }
 }
 public class InputEventMouseMotion : InputEvent
 {
@@ -344,7 +377,18 @@ public class FileAccess : GodotObject, IDisposable
     public enum ModeFlags { Read, Write, ReadWrite, WriteRead }
     public static FileAccess? Open(string path, ModeFlags flags) => null;
     public static bool FileExists(string path) => File.Exists(path);
+    public static Error GetOpenError() => Error.Ok;
+    public static ulong GetModifiedTime(string file) => 0;
+    public static long GetSize(string path) => 0;
     public string GetAsText(bool skipCr = false) => "";
+    public byte[] GetBuffer(long length) => Array.Empty<byte>();
+    public Error GetError() => Error.Ok;
+    public ulong GetLength() => 0;
+    public ulong GetPosition() => 0;
+    public bool IsOpen() => false;
+    public void Seek(ulong position) { }
+    public void Flush() { }
+    public bool StoreBuffer(byte[] buffer) => true;
     public void StoreString(string str) { }
     public void Close() { }
     public void Dispose() { }
@@ -356,11 +400,20 @@ public class DirAccess : GodotObject, IDisposable
     public static bool DirExistsAbsolute(string path) => Directory.Exists(path);
     public static Error MakeDirAbsolute(string path) { try { Directory.CreateDirectory(path); return Error.Ok; } catch { return Error.Failed; } }
     public static Error MakeDirRecursiveAbsolute(string path) { try { Directory.CreateDirectory(path); return Error.Ok; } catch { return Error.Failed; } }
+    public static Error RemoveAbsolute(string path) => Error.Ok;
+    public static Error RenameAbsolute(string from, string to) => Error.Ok;
+    public static string[] GetFilesAt(string path) { try { return Directory.GetFiles(path).Select(Path.GetFileName).ToArray()!; } catch { return Array.Empty<string>(); } }
+    public static string[] GetDirectoriesAt(string path) { try { return Directory.GetDirectories(path).Select(Path.GetFileName).ToArray()!; } catch { return Array.Empty<string>(); } }
     public Error MakeDirRecursive(string path) { try { Directory.CreateDirectory(Path.Combine(_path, path)); return Error.Ok; } catch { return Error.Failed; } }
     public static DirAccess? Open(string path) => Directory.Exists(path) ? new DirAccess(path) : null;
     private readonly string _path;
     private DirAccess(string path) { _path = path; }
     public DirAccess() { _path = ""; }
+    public bool IncludeHidden { get; set; }
+    public Error ListDirBegin() => Error.Failed;
+    public string GetNext() => "";
+    public bool CurrentIsDir() => false;
+    public Error Remove(string path) => Error.Ok;
     public string[] GetFiles() { try { return Directory.GetFiles(_path).Select(Path.GetFileName).ToArray()!; } catch { return Array.Empty<string>(); } }
     public string[] GetDirectories() { try { return Directory.GetDirectories(_path).Select(Path.GetFileName).ToArray()!; } catch { return Array.Empty<string>(); } }
     public void Dispose() { }
@@ -407,6 +460,8 @@ public class CharFXTransform : GodotObject
     public bool Visible { get; set; } = true;
     public double ElapsedTime { get; set; }
     public uint RelativeIndex { get; set; }
+    public Rid Font { get; set; }
+    public uint GlyphIndex { get; set; }
     public Dictionary<Variant, Variant>? Env { get; set; }
 }
 

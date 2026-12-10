@@ -102,6 +102,12 @@ async function testEvent(ev) {
       eventFailures.push({ event: ev.cls, id: ev.id, stage: "enter", error: st.message });
       return;
     }
+    const enterStderr = eng.getStderr();
+    if (/Unhandled|NullReferenceException|MissingMethodException|faulted:/i.test(enterStderr)) {
+      const m = enterStderr.match(/.*(?:Unhandled|NullReferenceException|MissingMethodException|faulted:).*/gi);
+      eventFailures.push({ event: ev.cls, id: ev.id, stage: "stderr_enter", error: (m || []).slice(0, 3).join(" | ") });
+      return;
+    }
     if (st.decision === "shop") {
       eventPassed++;
       return;
@@ -189,6 +195,16 @@ async function testEncounter(enc) {
       encFailures.push({ enc: enc.cls, id: enc.id, stage: "enter", error: st.message });
       return;
     }
+    const enterErr = eng.getStderr();
+    if (/Unhandled|NullReferenceException|MissingMethodException|combat_turn_timeout/i.test(enterErr)) {
+      const lines = enterErr.split("\n").filter((l) => /Unhandled|NullReferenceException|MissingMethodException|timeout|Exception/i.test(l));
+      encFailures.push({ enc: enc.cls, id: enc.id, stage: "stderr_enter", error: lines.slice(0, 4).join(" | ") });
+      return;
+    }
+    if (st.decision !== "combat_play" && st.decision !== "card_select") {
+      encFailures.push({ enc: enc.cls, id: enc.id, stage: "enter_decision", error: `Expected combat_play on entry, got '${st.decision}'` });
+      return;
+    }
     for (let turn = 0; turn < 16 && st.decision === "combat_play"; turn++) {
       if (turn < 2) {
         st = await eng.send({ cmd: "action", action: "end_turn" });
@@ -220,6 +236,12 @@ async function testEncounter(enc) {
         encFailures.push({ enc: enc.cls, id: enc.id, stage: `stderr_turn_${turn}`, error: lines.slice(0, 4).join(" | ") });
         return;
       }
+    }
+    const finalErr = eng.getStderr();
+    if (/Unhandled|NullReferenceException|MissingMethodException|combat_turn_timeout/i.test(finalErr)) {
+      const lines = finalErr.split("\n").filter((l) => /Unhandled|NullReferenceException|MissingMethodException|timeout|Exception/i.test(l));
+      encFailures.push({ enc: enc.cls, id: enc.id, stage: "stderr_final", error: lines.slice(0, 4).join(" | ") });
+      return;
     }
     encPassed++;
   } catch (err) {

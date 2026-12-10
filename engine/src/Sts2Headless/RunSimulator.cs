@@ -4135,6 +4135,17 @@ public class RunSimulator
             }
             if (!CombatManager.Instance.IsInProgress || (player.Creature != null && player.Creature.IsDead))
             {
+                // Guard against combat init exceptions (e.g. MissingMethodException in AfterAddedToRoom):
+                // If combat never finished (IsPreFinished=false) while player and enemies are still alive,
+                // never fall through to DetectPostCombatState and award a fake boss/combat victory.
+                if (!CombatManager.Instance.IsInProgress && !combatRoom.IsPreFinished &&
+                    (player.Creature == null || !player.Creature.IsDead) &&
+                    combatRoom.CombatState?.Enemies?.Any(e => e.IsAlive) == true)
+                {
+                    var encId = combatRoom.Encounter?.Id?.Entry ?? "unknown";
+                    Log($"CRITICAL: Combat '{encId}' aborted before finishing (IsInProgress=false, IsPreFinished=false, alive enemies remain)");
+                    return Error($"Combat '{encId}' failed to start or aborted abnormally while enemies are still alive.");
+                }
                 return DetectPostCombatState(player, combatRoom);
             }
             // Fallback: brief wait

@@ -17,6 +17,7 @@ public class GodotObject
 
     public Error Connect(StringName signal, Callable callable, uint flags = 0) => Error.Ok;
     public void Disconnect(StringName signal, Callable callable) { }
+    public Variant CallDeferred(StringName method, params Variant[] args) => default;
 
     // Bridge methods overridden in generated code
     protected virtual void SaveGodotObjectData(GodotSerializationInfo info) { }
@@ -39,6 +40,8 @@ public class Node : GodotObject
     public class MethodName
     {
         public static readonly StringName AddChild = "AddChild";
+        public static readonly StringName AddSibling = "AddSibling";
+        public static readonly StringName MoveChild = "MoveChild";
         public static readonly StringName RemoveChild = "RemoveChild";
         public static readonly StringName QueueFree = "QueueFree";
         public static readonly StringName _Ready = "_Ready";
@@ -61,6 +64,7 @@ public class Node : GodotObject
 
     public T? GetNodeOrNull<T>(string path) where T : class => null;
     public T? GetNodeOrNull<T>(NodePath path) where T : class => null;
+    public Node? GetNodeOrNull(NodePath path) => null;
     public T GetNode<T>(string path) where T : class => default!;
     public T GetNode<T>(NodePath path) where T : class => default!;
 
@@ -70,6 +74,8 @@ public class Node : GodotObject
         _children.Add(child);
     }
 
+    public void AddSibling(Node sibling, bool forceReadableName = false) { }
+
     public virtual void RemoveChild(Node child)
     {
         child._parent = null;
@@ -77,6 +83,12 @@ public class Node : GodotObject
     }
 
     public void Reparent(Node newParent)
+    {
+        _parent?.RemoveChild(this);
+        newParent.AddChild(this);
+    }
+
+    public void Reparent(Node newParent, bool keepGlobalTransform)
     {
         _parent?.RemoveChild(this);
         newParent.AddChild(this);
@@ -91,11 +103,11 @@ public class Node : GodotObject
     public double GetProcessDeltaTime() => 0.016;
     public bool IsAncestorOf(Node node) => false;
     public bool IsInsideTree() => false;
+    public bool IsNodeReady() => true;
+    public NodePath GetPath() => new NodePath("");
     public int GetChildCount(bool includeInternal = false) => _children.Count;
     public int GetIndex(bool includeInternal = false) => _parent != null ? Math.Max(0, _parent._children.IndexOf(this)) : 0;
     public void MoveChild(Node child, int toIndex) { }
-
-    public void CallDeferred(StringName method, params Variant[] args) { }
 
     public virtual void _Ready() { }
     public virtual void _EnterTree() { }
@@ -127,6 +139,11 @@ public class SceneTree : MainLoop
 
 public class SceneTreeTimer : GodotObject
 {
+    public new class SignalName : GodotObject.SignalName
+    {
+        public static readonly StringName Timeout = "timeout";
+    }
+
     public event Action? Timeout;
 
     internal void FireTimeout()
@@ -171,6 +188,7 @@ public static class OS
     public static string GetDataDir() => ".";
     public static string GetUserDataDir() => ".";
     public static string[] GetCmdlineArgs() => Array.Empty<string>();
+    public static Godot.Collections.Dictionary GetMemoryInfo() => new();
 }
 
 public static class ProjectSettings
@@ -186,6 +204,7 @@ public static class ResourceLoader
     public static T? Load<T>(string path, string? typeHint = null, CacheMode cacheMode = CacheMode.Reuse) where T : class => null;
     public static bool Exists(string path) => false;
     public static bool Exists(string path, string typeHint) => false;
+    public static void AddResourceFormatLoader(ResourceFormatLoader formatLoader, bool atFront = false) { }
 }
 
 public static class Time

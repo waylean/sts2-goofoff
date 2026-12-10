@@ -71,6 +71,13 @@ public struct Vector3
     public Vector3(float x, float y, float z) { X = x; Y = y; Z = z; }
 }
 
+public struct Vector4
+{
+    public float X, Y, Z, W;
+    public static Vector4 Zero { get; } = new(0, 0, 0, 0);
+    public Vector4(float x, float y, float z, float w) { X = x; Y = y; Z = z; W = w; }
+}
+
 public struct Color
 {
     public float R, G, B, A;
@@ -102,6 +109,7 @@ public struct Rect2
     private Vector2 _size;
     public Vector2 Position { get => _position; set => _position = value; }
     public Vector2 Size { get => _size; set => _size = value; }
+    public Vector2 End { get => _position + _size; set => _size = value - _position; }
     public float X { get => _position.X; set => _position = new Vector2(value, _position.Y); }
     public float Y { get => _position.Y; set => _position = new Vector2(_position.X, value); }
     public float W { get => _size.X; set => _size = new Vector2(value, _size.Y); }

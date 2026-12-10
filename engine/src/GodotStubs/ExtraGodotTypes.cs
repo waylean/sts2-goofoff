@@ -133,6 +133,44 @@ public static class Colors
     public static Color Gray { get; } = new(0.5f, 0.5f, 0.5f);
     public static Color DarkGray { get; } = new(0.25f, 0.25f, 0.25f);
     public static Color LightGray { get; } = new(0.75f, 0.75f, 0.75f);
+    public static Color DarkRed { get; } = new(0.55f, 0f, 0f);
+}
+
+public enum HorizontalAlignment { Left, Center, Right, Fill }
+
+public struct Rid
+{
+    public ulong Id { get; set; }
+}
+
+public static class DisplayServer
+{
+    public static Vector2I ScreenGetSize(int screen = -1) => new(1920, 1080);
+    public static string GetName() => "headless";
+}
+
+public static class TranslationServer
+{
+    public static void SetLocale(string locale) { }
+    public static string GetLocale() => "en";
+}
+
+public class TextServer : GodotObject
+{
+    public long FontGetGlyphIndex(Rid fontRid, long size, long @char, long variationSelector) => 0;
+}
+
+public class TextServerManagerInstance : GodotObject
+{
+    private readonly TextServer _primary = new();
+    public TextServer GetPrimaryInterface() => _primary;
+}
+
+public static class TextServerManager
+{
+    private static readonly TextServerManagerInstance _singleton = new();
+    public static TextServerManagerInstance Singleton => _singleton;
+    public static TextServer GetPrimaryInterface() => _singleton.GetPrimaryInterface();
 }
 
 // Range control

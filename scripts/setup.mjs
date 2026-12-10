@@ -16,6 +16,8 @@ import {
   syncGameDlls,
   extractLocalizationFromPck,
   findDotnet,
+  computeSteamFingerprint,
+  writeSyncedFingerprint,
 } from "./detect-sts2.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,8 +26,10 @@ const ENGINE_ROOT = path.join(REPO_ROOT, "engine");
 
 const args = process.argv.slice(2);
 const skipExtract = args.includes("--skip-extract");
+const skipUi = args.includes("--skip-ui");
 const gameDirIdx = args.indexOf("--game-dir");
 const explicitGameDir = gameDirIdx >= 0 ? args[gameDirIdx + 1] : null;
+let detectedSteam = null;
 
 function run(cmd, cmdArgs, cwd, extraEnv = {}) {
   const res = spawnSync(cmd, cmdArgs, {
@@ -42,6 +46,7 @@ console.log("=== sts2-goofoff setup ===");
 
 if (!skipExtract) {
   const detected = detectSts2(explicitGameDir);
+  detectedSteam = detected;
   if (!detected) {
     console.error("\n[ERROR] Could not locate your local Steam copy of Slay the Spire 2.");
     console.error("Please pass --game-dir \"/path/to/Slay the Spire 2\" or set STS2_GAME_DIR.");
@@ -100,9 +105,16 @@ run(
   dotnetEnv
 );
 
+if (detectedSteam) {
+  const fp = computeSteamFingerprint(detectedSteam);
+  if (fp) writeSyncedFingerprint(ENGINE_ROOT, fp);
+}
+
 // 5. Build UI bundles (MCP App + standalone Web/IDE Webview)
-console.log("[5/5] Building UI bundles ...");
-run(process.execPath, [path.join(REPO_ROOT, "mcp-app", "build.mjs")], REPO_ROOT);
+if (!skipUi) {
+  console.log("[5/5] Building UI bundles ...");
+  run(process.execPath, [path.join(REPO_ROOT, "mcp-app", "build.mjs")], REPO_ROOT);
+}
 
 console.log("\nSetup complete! Next steps:");
 console.log("  • Antigravity MCP plugin : node scripts/install.mjs --target antigravity --name \"Build Trace\"");

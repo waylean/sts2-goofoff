@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 export const REQUIRED_DLLS = [
   "sts2.dll",
@@ -246,6 +247,130 @@ export function findDotnet() {
     if (c === "dotnet" || fs.existsSync(c)) return c;
   }
   return "dotnet";
+}
+
+export function fingerprintPath(engineRoot) {
+  return path.join(engineRoot, "lib", ".sts2-fingerprint.json");
+}
+
+export function computeSteamFingerprint(detected) {
+  if (!detected?.dllDir) return null;
+  const sts2Dll = path.join(detected.dllDir, "sts2.dll");
+  if (!fs.existsSync(sts2Dll)) return null;
+  const dllStat = fs.statSync(sts2Dll);
+  let pckSize = 0;
+  let pckMtimeMs = 0;
+  if (detected.pckPath && fs.existsSync(detected.pckPath)) {
+    const pckStat = fs.statSync(detected.pckPath);
+    pckSize = pckStat.size;
+    pckMtimeMs = Math.trunc(pckStat.mtimeMs);
+  }
+  return {
+    dllDir: detected.dllDir,
+    sts2Size: dllStat.size,
+    sts2MtimeMs: Math.trunc(dllStat.mtimeMs),
+    pckPath: detected.pckPath || null,
+    pckSize,
+    pckMtimeMs,
+  };
+}
+
+export function readSyncedFingerprint(engineRoot) {
+  try {
+    return JSON.parse(fs.readFileSync(fingerprintPath(engineRoot), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export function writeSyncedFingerprint(engineRoot, fp) {
+  if (!fp) return;
+  const p = fingerprintPath(engineRoot);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify({ ...fp, syncedAt: new Date().toISOString() }, null, 2), "utf8");
+}
+
+export function fingerprintsEqual(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.sts2Size === b.sts2Size &&
+    a.sts2MtimeMs === b.sts2MtimeMs &&
+    a.pckSize === b.pckSize &&
+    a.pckMtimeMs === b.pckMtimeMs
+  );
+}
+
+/**
+ * Checks whether the user's local Steam copy of Slay the Spire 2 has been updated
+ * since the last sync, and if so automatically re-syncs DLLs, PCK localization,
+ * DllPatcher headless IL patches, and Sts2Headless.dll without touching stdout.
+ */
+export function ensureGameSynced(engineRoot, options = {}) {
+  const {
+    repoRoot = path.resolve(engineRoot, ".."),
+    explicitGameDir = null,
+    autoSync = process.env.STS2_AUTO_SYNC !== "0",
+    force = false,
+  } = options;
+
+  const detected = detectSts2(explicitGameDir);
+  if (!detected) return { status: "skipped", reason: "steam_not_found" };
+
+  const currentFp = computeSteamFingerprint(detected);
+  if (!currentFp) return { status: "skipped", reason: "sts2_dll_missing" };
+
+  const savedFp = readSyncedFingerprint(engineRoot);
+  const builtDll = path.join(engineRoot, "src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll");
+  const localSts2 = path.join(engineRoot, "lib/sts2.dll");
+
+  // First run after upgrading sts2-goofoff: local engine is already built, just baseline the fingerprint.
+  if (!force && !savedFp && fs.existsSync(builtDll) && fs.existsSync(localSts2)) {
+    writeSyncedFingerprint(engineRoot, currentFp);
+    return { status: "bootstrapped", fingerprint: currentFp };
+  }
+
+  if (!force && fingerprintsEqual(savedFp, currentFp) && fs.existsSync(builtDll)) {
+    return { status: "up_to_date", fingerprint: currentFp };
+  }
+
+  if (!autoSync) {
+    return { status: "stale", reason: "auto_sync_disabled", fingerprint: currentFp };
+  }
+
+  const setupScript = path.join(repoRoot, "scripts", "setup.mjs");
+  if (!fs.existsSync(setupScript)) {
+    return { status: "stale", reason: "setup_script_missing", fingerprint: currentFp };
+  }
+
+  const setupArgs = [setupScript, "--skip-ui"];
+  if (explicitGameDir) setupArgs.push("--game-dir", explicitGameDir);
+
+  const res = spawnSync(process.execPath, setupArgs, {
+    cwd: repoRoot,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    timeout: 120000,
+    env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1" },
+  });
+
+  if (res.status === 0) {
+    return {
+      status: "synced",
+      reason: savedFp ? "steam_updated" : "initial_build",
+      fingerprint: currentFp,
+    };
+  }
+
+  const detail = (res.stderr || res.stdout || res.error?.message || `exit ${res.status}`)
+    .trim()
+    .split(/\r?\n/)
+    .slice(-4)
+    .join(" | ");
+  return {
+    status: "failed",
+    error: detail,
+    fingerprint: currentFp,
+  };
 }
 
 // Allow running directly as CLI diagnostic

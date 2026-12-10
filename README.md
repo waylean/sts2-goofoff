@@ -27,7 +27,9 @@
 - **Pure-Converter Engine Bridge (100% Dynamic, Zero Copyrighted Assets)**
   - Reflects directly from your legally installed Steam `sts2.dll` and extracts official EN/ZH localization locally from your `.pck`.
   - Automatically supports **all 6 characters** (Ironclad, Silent, Regent, Necrobinder, Defect, **Fool** with Arrows), **4 game modes** (Standard / Daily / Dread / Blitz), **A0–A10 Ascension** (default A10), and **16 custom modifiers**.
-- **Zero-Typing Deterministic Hover RNG Preview**
+  - **Auto-Sync on Steam Updates**: Compares the Steam `sts2.dll` & `.pck` fingerprint on startup (0ms when unchanged) and silently re-syncs DLLs, localization tables, headless patches, and `Sts2Headless.dll` whenever Steam updates the game (set `STS2_AUTO_SYNC=0` to opt out). Tested on **Slay the Spire 2 v0.114.0 (Early Access)**.
+- **Always-On Combat Pile Viewer + Zero-Typing Hover RNG Preview**
+  - Compact `queue` bar above your hand displays live **draw pile order**, **post-shuffle order**, **discard pile**, and **exhaust pile** — click `[抽/弃/耗]` or press `p` to expand the full hoverable drawer; auto-refreshes after every card played.
   - Docked cleanly on the right edge so it never occludes hand cards or event choices.
   - Clones RNG/Odds non-destructively for **100% exact prediction**:
     - **Combat**: Draw pile order, post-shuffle order, exhaust pile, draw hand cards, **13+ potions** (Attack/Skill/Power/Colorless, Cosmic Concoction, Snecko Oil w/ exact costs, Entropic Brew, Distilled Chaos, etc.).
@@ -130,8 +132,8 @@ node scripts/install.mjs --target cursor --name "Profiler"
 **`sts2-goofoff`** 是一个面向 AI Coding Agent 的《杀戮尖塔 2》伪装桥接工具：
 
 - **原生隐藏体验**：可作为 Antigravity 侧边栏 MCP App（默认伪装为 `Build Trace`，支持 `--name` 任意自定义伪装名），也提供 **纯终端 TUI**（Claude Code / Codex / DSH / tmux 直接跑）与 **独立 Webview**（Cursor / VS Code Simple Browser）。全程本地直连，**0 LLM Token 消耗**，按 `Esc` 0.1 秒切回 CI/CD 编译监控界面。
-- **100% 本体动态提取**：不硬编码游戏数值、不分发任何游戏 DLL 或素材。`npm run setup` 自动定位你本机的 Steam 正版《杀戮尖塔 2》，完整同步全部 **6 个角色（含愚者）**、4 种模式、A0–A10 进阶与中英文本地化。
-- **零输入悬停确定性 RNG 透视**：鼠标悬停即可在最右侧无遮挡查看精确预测结果——抽牌堆/洗牌后顺序、13+ 种随机药水、**涅奥骨骰（2 件涅奥遗物 + 诅咒 + 附魔详情）**、失物盒、万花筒、树叶药膏、大小扭蛋/玩具箱、铅制镇纸、卷轴箱、变化牌顺序推演，以及全部诅咒/专属牌/附魔词条解释。
+- **100% 本体动态提取 & Steam 更新无感自同步**：不硬编码游戏数值、不分发任何游戏 DLL 或素材。`npm run setup` 自动定位你本机的 Steam 正版《杀戮尖塔 2》，完整同步全部 **6 个角色（含愚者）**、4 种模式、A0–A10 进阶与中英文本地化；此后每次启动自动比对 Steam `sts2.dll` 与 `.pck` 指纹（未更新时 0ms 放行，检测到 Steam 更新后静默自动重同步，设 `STS2_AUTO_SYNC=0` 可关闭）。已实测兼容 **Slay the Spire 2 v0.114.0 (Early Access)**。
+- **战斗常驻牌堆组件 + 零输入悬停确定性 RNG 透视**：手牌上方常驻 `queue` 栏直接展示实时抽牌顺序与跨洗牌预览，点击 `[抽/弃/耗]` 或按 `p` 可随时展开完整牌堆抽屉并自动随出牌同步；鼠标悬停即可在最右侧无遮挡查看 13+ 种随机药水、**涅奥骨骰（2 件涅奥遗物 + 诅咒 + 附魔详情）**、失物盒、万花筒、树叶药膏、大小扭蛋/玩具箱、铅制镇纸、卷轴箱、变化牌顺序推演，以及全部诅咒/专属牌/附魔词条解释。
 - **三档撤回与可视化地图**：`u` 逐张撤回、`r` 重打本场、`b` 回退地图；重构终端风 SVG 拓扑地图，亮青色 `[+]` 标识休息处，悬停路线自动高亮并统计精英/火堆/商店数。
 
 ---

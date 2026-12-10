@@ -3024,6 +3024,9 @@ $("cmd").addEventListener("keydown", (e) => {
   $("spark").textContent = "✻";
 
   if (init?.disguise) applyDisguiseBranding(init.disguise);
+  if (init?.sync_notice?.text) {
+    line("sync", esc(init.sync_notice.text), init.sync_notice.level === "ok" ? "t-reward" : "t-err");
+  }
 
   if (init?.catalog) S.catalog = init.catalog;
   if (init?.prefs) {

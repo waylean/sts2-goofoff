@@ -602,6 +602,7 @@ async function main() {
     process.exit(1);
   }
   T.catalog = init.catalog;
+  if (init.sync_notice?.text) T.statusMsg = init.sync_notice.text;
   if (init.prefs && !CLI.character) T.cfg.character = init.prefs.character || "Ironclad";
   if (init.prefs && CLI.ascension == null) T.cfg.ascension = init.prefs.ascension ?? 10;
 

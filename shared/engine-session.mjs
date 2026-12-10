@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { findDotnet } from "../scripts/detect-sts2.mjs";
+import { findDotnet, ensureGameSynced } from "../scripts/detect-sts2.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -191,6 +191,8 @@ export class HeadlessEngine {
     this.logs = [];
     this.lastState = null;
     this.meta = null;
+    this._autoSyncChecked = false;
+    this.syncNotice = null;
 
     this.roomCheckpoint = null;
     this.enterAction = null;
@@ -259,7 +261,42 @@ export class HeadlessEngine {
     }
   }
 
+  _runAutoSyncIfNeeded(force = false) {
+    if (this._autoSyncChecked && !force) return null;
+    this._autoSyncChecked = true;
+    try {
+      const res = ensureGameSynced(this.paths.engineBase, { repoRoot: REPO_ROOT, force });
+      if (res.status === "synced") {
+        this.syncNotice = {
+          level: "ok",
+          text:
+            res.reason === "steam_updated"
+              ? "检测到 Steam 游戏本体更新，已自动同步最新数据、翻译表与引擎补丁。"
+              : "已自动完成本地 Steam 游戏数据与引擎同步。",
+        };
+      } else if (res.status === "stale") {
+        this.syncNotice = {
+          level: "warn",
+          text: "检测到 Steam 游戏本体已更新（已禁用自动同步），请运行 npm run setup 同步最新版本。",
+        };
+      } else if (res.status === "failed") {
+        this.syncNotice = {
+          level: "warn",
+          text: `检测到 Steam 游戏本体更新，自动同步失败（可能为大版本接口变更），请手动运行 npm run setup：${res.error || ""}`,
+        };
+      }
+      return res;
+    } catch (err) {
+      this.syncNotice = {
+        level: "warn",
+        text: `检查 Steam 游戏更新失败：${err?.message || err}`,
+      };
+      return { status: "failed", error: err?.message || String(err) };
+    }
+  }
+
   async _ensureActive() {
+    this._runAutoSyncIfNeeded(false);
     if (this.active && this.active.isAlive()) {
       await this.active.readyPromise;
       return this.active;
@@ -343,6 +380,7 @@ export class HeadlessEngine {
             disguise: this.disguise,
             state: this.lastState ? this._attachMeta(this.lastState) : null,
             meta: this.meta,
+            sync_notice: this.syncNotice,
             catalog: this.catalog,
             prefs: this.loadPrefs(),
             logs,

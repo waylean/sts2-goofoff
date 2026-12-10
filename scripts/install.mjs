@@ -125,10 +125,10 @@ if (target === "antigravity") {
     "utf8"
   );
 
-  // Write launcher shim pointing to repo's mcp-app/server.mjs
+  // Write launcher shim pointing to repo's mcp-app/server.mjs and live ui/app.html
   const runSh = `#!/usr/bin/env bash
 set -euo pipefail
-export STS2_APP_HTML="${path.join(pluginsRoot, "ui", "app.html")}"
+export STS2_APP_HTML="${path.join(REPO_ROOT, "mcp-app", "ui", "app.html")}"
 NODE_BIN="$(command -v node || true)"
 if [ -z "$NODE_BIN" ]; then
   for cand in "$HOME/.local/bin/node" /opt/homebrew/bin/node /usr/local/bin/node; do

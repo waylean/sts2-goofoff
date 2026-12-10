@@ -1,148 +1,219 @@
-# sts2-goofoff
+<div align="center">
 
-> **Play your legitimate local copy of *Slay the Spire 2* inside any AI Coding Agent** — disguised as a native `Build Trace` / `CI Monitor` dev panel. **Zero LLM tokens**, **zero hardcoded game data**, **deterministic hover RNG preview**, **step-by-step undo**, and an **instant `Esc` boss key**.
+<img src="video-assets/00_banner.svg" alt="sts2-goofoff banner" width="920" />
 
-[中文说明](#中文说明) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Multi-Agent Setup](#multi-agent-custom-disguise) · [Disclaimer](#disclaimer)
+<br />
 
----
+<h3>在你的 AI 编程工具里「优雅摸鱼」——伪装成 Build Trace / CI 监控面板的《杀戮尖塔 2》本体直连桥接器</h3>
 
-## Preview
+<p>
+  <a href="README.md"><strong>简体中文</strong></a> &nbsp;|&nbsp;
+  <a href="README.en.md">English</a>
+</p>
 
-| Neow's Bones RNG Hover Peek (2 Relics + Curse + Enchantment) | Interactive SVG Topology Map (Route Highlight + DP Stats) |
-| :---: | :---: |
-| ![Neow's Bones Peek](video-assets/02_neows_bones_peek_dark.png) | ![SVG Topology Map](video-assets/03_svg_map_route_dark.png) |
+<p>
+  <img src="https://img.shields.io/badge/Slay%20the%20Spire%202-v0.114.0%20EA-f97316?style=flat-square" alt="STS2 Version" />
+  <img src="https://img.shields.io/badge/LLM%20Tokens-0%20Zero-22c55e?style=flat-square" alt="0 LLM Tokens" />
+  <img src="https://img.shields.io/badge/Assets-0%20Copyrighted%20Files-38bdf8?style=flat-square" alt="Pure Converter" />
+  <img src="https://img.shields.io/badge/Agents-Antigravity%20%7C%20Claude%20Code%20%7C%20Codex%20%7C%20Cursor%20%7C%20DSH-a855f7?style=flat-square" alt="Multi-Agent" />
+  <img src="https://img.shields.io/badge/License-MIT-eab308?style=flat-square" alt="MIT License" />
+</p>
 
-| Combat + Live Draw/Shuffle Peek | Instant `Esc` Boss Key (CI/CD Build Log) |
-| :---: | :---: |
-| ![Combat Peek](video-assets/04_combat_hand_peek_dark.png) | ![Boss Key](video-assets/05_boss_key_esc_dark.png) |
+<p>
+  <a href="#-效果一览">效果一览</a> ·
+  <a href="#-助你快乐摸鱼">助你快乐摸鱼</a> ·
+  <a href="#-三步极速上手">快速上手</a> ·
+  <a href="#-全平台-agent-自定义伪装">多 Agent 适配</a> ·
+  <a href="#-键位速查">键位速查</a> ·
+  <a href="#-免责声明与致谢">免责声明</a>
+</p>
 
-| Universal Pure-Terminal TUI (Claude Code / Codex / DSH) | 6 Characters incl. Fool + A10 Setup |
-| :---: | :---: |
-| ![Terminal TUI](video-assets/06_tui_terminal.svg) | ![Setup Fool A10](video-assets/01_setup_fool_a10_dark.png) |
-
----
-
-## Highlights
-
-- **Pure-Converter Engine Bridge (100% Dynamic, Zero Copyrighted Assets)**
-  - Reflects directly from your legally installed Steam `sts2.dll` and extracts official EN/ZH localization locally from your `.pck`.
-  - Automatically supports **all 6 characters** (Ironclad, Silent, Regent, Necrobinder, Defect, **Fool** with Arrows), **4 game modes** (Standard / Daily / Dread / Blitz), **A0–A10 Ascension** (default A10), and **16 custom modifiers**.
-  - **Auto-Sync on Steam Updates**: Compares the Steam `sts2.dll` & `.pck` fingerprint on startup (0ms when unchanged) and silently re-syncs DLLs, localization tables, headless patches, and `Sts2Headless.dll` whenever Steam updates the game (set `STS2_AUTO_SYNC=0` to opt out). Tested on **Slay the Spire 2 v0.114.0 (Early Access)**.
-- **Always-On Combat Pile Viewer + Zero-Typing Hover RNG Preview**
-  - Compact `queue` bar above your hand displays live **draw pile order**, **post-shuffle order**, **discard pile**, and **exhaust pile** — click `[抽/弃/耗]` or press `p` to expand the full hoverable drawer; auto-refreshes after every card played.
-  - Docked cleanly on the right edge so it never occludes hand cards or event choices.
-  - Clones RNG/Odds non-destructively for **100% exact prediction**:
-    - **Combat**: Draw pile order, post-shuffle order, exhaust pile, draw hand cards, **13+ potions** (Attack/Skill/Power/Colorless, Cosmic Concoction, Snecko Oil w/ exact costs, Entropic Brew, Distilled Chaos, etc.).
-    - **Neow / Ancient / Shop Relics & Events**: **Neow's Bones** (exact 2 Neow relics + exact random Curse + rolled relic HoverTips), Lost Coffer (3 cards + potion), Kaleidoscope (2 cross-char packs), Leafy Poultice, Phial Holster, Large/Small Capsule, Toy Box, Lead Paperweight, Scroll Boxes, Arcane Scroll, Hefty Tablet, Sea Glass, Orrery, Pandora's Box, Calling Bell, Alchemical Coffer, Cauldron, Glass Eye, Sand Castle, Beautiful Bracelet, and sequential transform chains.
-    - **Universal `HoverTips`**: Automatically expands Curse cards (with localized `Unplayable`/`Ethereal`/`Eternal` keyword descriptions), special cards, fixed potions (e.g. Ambergris), and Enchantments (e.g. Glam).
-- **3-Tier Deterministic Undo**
-  - `u` undo last card/action (via Warm Standby `.NET` worker + deterministic action replay), `r` restart current combat/room, `b` rollback to map.
-- **Multi-Agent + Custom Workplace Disguise**
-  - **Antigravity Native MCP App** (`visibility: ["app"]`, **0 LLM tokens**, auto-syncs host light/dark theme).
-  - **Universal Browser / IDE Webview** (Cursor, VS Code Simple Browser, Windsurf, DSH — zero Python dependency).
-  - **Universal Pure-Terminal TUI** (Claude Code, Codex, DSH, tmux, SSH — split-pane live RNG inspector).
-  - Customize the disguise name to anything you like (`Build Trace`, `CI Monitor`, `Log Stream`, `Profiler`, etc.).
+</div>
 
 ---
 
-## Architecture
-
-![Architecture](video-assets/08_architecture.svg)
+> **一句话说清楚它是什么**：
+> 当 AI Agent 在跑测试、写代码或者等 CI 构建的时候，打开侧边栏的 **`Build Trace`** —— 表面上它在滚动 `stage/compile` 与任务 DAG，实际上你正在玩 **100% 运行在本地 Steam 正版 `sts2.dll` 上的《杀戮尖塔 2》**。
+> 有人路过？按一下 **`Esc`**，0.1 秒切回全绿通过的 CI/CD 编译日志。**全程本地直连，不消耗任何 LLM Token。**
 
 ---
 
-## Quick Start
+## 👀 效果一览
 
-### Requirements
-- A legally purchased Steam copy of **Slay the Spire 2** installed on your machine
-- **.NET 9 SDK** (`dotnet`)
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <b>战斗实景 + 实时牌堆顺序 & 斩杀血条</b><br />
+      <img src="video-assets/04_combat_hand_peek_dark.png" alt="战斗与牌堆预测" />
+    </td>
+    <td width="50%" align="center">
+      <b>按下 <code>Esc</code> · 0.1 秒切回 CI/CD 编译日志</b><br />
+      <img src="video-assets/05_boss_key_esc_dark.png" alt="Esc 老板键" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>零输入悬停 RNG 透视（涅奥骨骰：2 遗物 + 诅咒 + 附魔）</b><br />
+      <img src="video-assets/02_neows_bones_peek_dark.png" alt="涅奥骨骰悬停透视" />
+    </td>
+    <td width="50%" align="center">
+      <b>重构终端风 SVG 拓扑地图（悬停路线高亮 + DP 统计）</b><br />
+      <img src="video-assets/03_svg_map_route_dark.png" alt="SVG 拓扑地图" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>纯终端 TUI（Claude Code / Codex / DSH / tmux 直接跑）</b><br />
+      <img src="video-assets/06_tui_terminal.svg" alt="纯终端 TUI" />
+    </td>
+    <td width="50%" align="center">
+      <b>全 6 角色（含愚者）· 4 模式 · 默认 A10 开局</b><br />
+      <img src="video-assets/01_setup_fool_a10_dark.png" alt="6 角色与 A10 开局" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## ✨ 助你快乐摸鱼
+
+### 1. 纯转换器架构，100% 跟随正版本体 & Steam 无感自同步
+- **零硬编码、零侵权素材**：本仓库不包含任何游戏二进制、图片、音频或文本；`npm run setup` 直接从你本机的 Steam 正版《杀戮尖塔 2》读取 `sts2.dll` 并在本地解包 `.pck` 官方中英文翻译表。
+- **全内容完整对齐本体**：动态枚举 **全部 6 位角色**（铁甲战士 / 静默猎手 / 储君 / 亡灵契约师 / 故障机器人 / **愚者**）、**4 种游戏模式**（标准 / 每日 / 恐惧 / 闪电战）、**A0–A10 进阶**（默认 A10）、**16 个自定义修饰符**，以及 1→2→3 幕先古之民与终局「建筑师」全流程。
+- **Steam 更新无感自适应**：每次启动自动比对 Steam `sts2.dll` 与 `.pck` 指纹（未更新时 **0ms 放行**）；检测到 Steam 刚更新游戏时，后台静默重新同步 DLL、翻译表与本地补丁并重编引擎（如需关闭可设 `STS2_AUTO_SYNC=0`）。
+
+### 2. 战斗常驻牌堆组件 + 零输入悬停确定性 RNG 透视
+文字/终端界面不方便反复 SL？我们通过**无副作用克隆游戏 RNG / 概率表**，把所有确定性随机结果直接做成零遮挡右侧悬停与常驻预览：
+- **手牌上方常驻 `queue` 牌堆条**：不用点任何按钮、不用敲命令，直接一眼看清抽牌堆接下来的**精确抽牌顺序**（`▸` 标明下一张，不足 5 张时自动接上 `↻` **洗牌后顺序**）；点击 `[抽/弃/耗]` 或按 `p` 展开完整抽屉，随时翻看抽牌堆、弃牌堆、消耗堆并随出牌实时自动同步。
+- **实时战斗辅助**：毒杀 / 灾厄 / 满手牌斩杀 / 悬停单卡斩杀血条自动变色与徽标提示；回合来袭总伤害与格挡穿防实时汇总；按珍稀度着色（白 / 蓝 / 金 / 紫诅咒）、升级 `+` 标记、附魔与重放特效清晰可见。
+- **全场景右侧悬停透视（绝不遮挡手牌与选项）**：
+
+<details>
+<summary><b>📋 点击展开已支持的完整确定性 RNG 悬停预测清单（药水 / 遗物 / 事件 / 变化牌）</b></summary>
+
+- **战斗内**：抽牌堆精确顺序、跨洗牌后顺序、弃牌堆 / 消耗堆、抽牌类手牌、**13+ 种随机药水**（攻击/技能/能力/无色药水、宇宙合剂、蛇眼油含精确费用、熵酿、蒸馏混沌等）。
+- **涅奥 / 先古之民 / 商店遗物与事件**：
+  - **涅奥骨骰 (`Neow's Bones`)**：精确展开 2 件涅奥遗物 + 对应随机诅咒 + 遗物附带牌/附魔词条
+  - **遗物与礼包**：失物盒（3 选 1 + 药水）、万花筒（2 组跨职业卡包）、树叶药膏、药瓶套、大小扭蛋、玩具箱、铅制镇纸、卷轴箱、奥术卷轴、沉重石板、海玻璃、星象仪、潘多拉魔盒、召唤铃、炼金箱、大锅、玻璃眼、沙堡、华美发束等
+  - **变化牌顺序推演**：多选变化牌时实时按已选顺序链式推演下一张牌的变化结果
+- **通用 `HoverTips` 自动展开**：所有诅咒牌（含「不可打出 / 虚无 / 永恒」本地化说明）、特殊生成牌、固定药水（如龙涎香）、附魔词条（如华丽）。
+
+</details>
+
+### 3. 三档确定性撤回（告别误触）
+| 快捷键 | 按钮 | 行为 | 实现原理 |
+| :---: | :---: | :--- | :--- |
+| **`u`** | `undo` | **撤回上一步 / 上一张牌** | 热备 `.NET` Worker + 确定性动作流回放 |
+| **`r`** | `retry` | **重打当前战斗 / 房间** | 房间入口存档点一键重置 |
+| **`b`** | `map↩` | **回退到上一张地图节点** | 跨房安全回滚 |
+
+### 4. 像写代码一样丝滑的拓扑地图与工作伪装
+- **SVG 拓扑 DAG 地图**：一眼看清所有楼层连线；亮青色 `[+]` 清晰区分休息处与普通战斗；悬停任意节点高亮整条可达路线并自动 DP 统计沿途精英 / 火堆 / 商店数量。
+- **任意自定义伪装名**：支持 `Build Trace`、`CI Monitor`、`Log Stream`、`Profiler` 等任意名称；Antigravity 插件自动跟随宿主浅色 / 深色主题；按 `Esc` 立即切到全绿通过的 CI 构建日志。
+
+---
+
+## 🔌 全平台 Agent 支持对比
+
+| 形态 | 适用工具 | LLM Token 消耗 | 特点 | 启动 / 安装方式 |
+| :--- | :--- | :---: | :--- | :--- |
+| **原生 MCP App** | **Antigravity** | **0** | 侧边栏原生面板、自动同步明暗主题、点选+快捷键全支持 | `node scripts/install.mjs --target antigravity --name "Build Trace"` |
+| **纯终端 TUI** | **Claude Code / Codex / DSH / tmux / SSH** | **0** | 左右分栏实时 RNG 预览、纯 ANSI 渲染、零浏览器依赖 | `npm run tui` |
+| **独立 Webview** | **Cursor / VS Code Simple Browser / Windsurf / 浏览器** | **0** | 与 MCP App 共用同一套 UI，支持 `?theme=light/dark` | `npm run web` |
+
+---
+
+## 🚀 三步极速上手
+
+### 环境要求
+- 本机已通过 Steam 安装正版 **《杀戮尖塔 2》（Slay the Spire 2）**（实测兼容 `v0.114.0 Early Access`）
+- **.NET 9 SDK**（`dotnet`）
 - **Node.js 20+**
 
-### 1. Clone & Setup (Auto-Detects Local Steam STS2)
+### 1. 克隆并一键初始化（自动识别本机 Steam 目录）
 
 ```bash
-git clone https://github.com/<your-username>/sts2-goofoff.git
+git clone https://github.com/waylean/sts2-goofoff.git
 cd sts2-goofoff
 npm install
 npm run setup
 ```
 
-`npm run setup` will automatically:
-1. Locate your local Steam *Slay the Spire 2* installation (or pass `-- --game-dir "/path/to/Slay the Spire 2"` / set `STS2_GAME_DIR`).
-2. Copy required DLL references into gitignored `engine/lib/` and apply minimal headless compatibility patches to that local copy only.
-3. Extract official EN/ZH localization tables from your local `.pck` into gitignored `engine/localization_*`.
-4. Compile `Sts2Headless` (.NET 9 Release) and bundle the unified UI (`mcp-app/ui/app.html` + `web/dist/index.html`).
+> 如果你的游戏装在自定义路径，可显式指定：`npm run setup -- --game-dir "/你的/Slay the Spire 2/路径"` 或设置环境变量 `STS2_GAME_DIR`。
 
----
+### 2. 选择你的 Agent 形态启动
 
-## Multi-Agent Custom Disguise
-
-### Antigravity (Native Side-Pane MCP App · 0 LLM Tokens)
+**① Antigravity（推荐 · 原生侧边栏 MCP App）：**
 ```bash
-# Default disguise ("Build Trace")
+# 默认伪装名 "Build Trace"
 node scripts/install.mjs --target antigravity --name "Build Trace"
 
-# Or customize to any tool name you prefer!
+# 或自定义成任意你喜欢的伪装名
 node scripts/install.mjs --target antigravity --name "CI Monitor" --id ci-monitor
 ```
-Enable the plugin in Antigravity Plugins Manager and open your disguised panel in the side pane.
+在 Antigravity 插件管理器中启用后，侧边栏直接打开即可开玩。
 
-### Claude Code / Codex / DSH (Pure Terminal TUI · 0 LLM Tokens)
+**② Claude Code / Codex / DSH（纯终端 TUI）：**
 ```bash
 npm run tui
-# Or with custom disguise title:
+# 自定义终端伪装标题：
 node tui/index.mjs --name "build-watch"
 ```
 
-### Cursor / VS Code Simple Browser / Any Browser (Standalone Webview)
+**③ Cursor / VS Code / 浏览器（独立 Webview）：**
 ```bash
 npm run web
-# Or customize port & disguise name:
+# 自定义端口与伪装名：
 node web/server.mjs --port=8765 --name="Profiler"
-# Open http://127.0.0.1:8765  (supports ?theme=light and ?theme=dark)
+# 打开 http://127.0.0.1:8765 （支持 ?theme=light / ?theme=dark）
 ```
 
-### Print Agent Config Snippets
+<details>
+<summary><b>🛠️ 查看各 Agent 一键配置片段打印命令</b></summary>
+
 ```bash
 node scripts/install.mjs --target claude-code --name "CI Monitor"
 node scripts/install.mjs --target codex --name "Log Stream"
 node scripts/install.mjs --target cursor --name "Profiler"
 ```
 
+</details>
+
 ---
 
-## Keybindings
+## ⌨️ 键位速查
 
-| Key | Action |
+| 按键 | 功能 |
 | :---: | :--- |
-| `1–9` | Play card / choose option / enter map node |
-| `e` / `Space` | End turn |
-| `t` | Cycle enemy target |
-| `u` | **Undo last card / step** (deterministic replay) |
-| `r` | Restart current combat / room |
-| `b` | Rollback to map |
-| `m` / `p` / `d` | Full SVG map / pile peek / deck |
-| `n` | New run setup (6 chars, 4 modes, A0–A10) |
-| **`Esc`** | **Instant Boss Key** (switches to passing CI/CD build log) |
+| `1` – `9` | 出牌 / 选择事件分支 / 选择地图节点 / 购买商品 |
+| `e` / `Space` | 结束回合 |
+| `t` | 切换敌人目标 |
+| `p` | 展开 / 收起实时牌堆抽屉（抽牌顺序 / 洗牌后 / 弃牌堆 / 消耗堆） |
+| `u` / `r` / `b` | 撤回上一步 / 重打本场战斗 / 回退到地图 |
+| `m` / `d` / `n` | 查看全图 / 查看完整牌组 / 新开一局（选角 / 模式 / A0–A10） |
+| **`Esc`** | **一键老板键（0.1 秒切回 CI/CD 编译监控日志）** |
 
 ---
 
-## 中文说明
+## 🏗️ 系统架构
 
-**`sts2-goofoff`** 是一个面向 AI Coding Agent 的《杀戮尖塔 2》伪装桥接工具：
+<details>
+<summary><b>点击展开架构图与数据流说明（0 LLM Token + 本地纯转换器）</b></summary>
 
-- **原生隐藏体验**：可作为 Antigravity 侧边栏 MCP App（默认伪装为 `Build Trace`，支持 `--name` 任意自定义伪装名），也提供 **纯终端 TUI**（Claude Code / Codex / DSH / tmux 直接跑）与 **独立 Webview**（Cursor / VS Code Simple Browser）。全程本地直连，**0 LLM Token 消耗**，按 `Esc` 0.1 秒切回 CI/CD 编译监控界面。
-- **100% 本体动态提取 & Steam 更新无感自同步**：不硬编码游戏数值、不分发任何游戏 DLL 或素材。`npm run setup` 自动定位你本机的 Steam 正版《杀戮尖塔 2》，完整同步全部 **6 个角色（含愚者）**、4 种模式、A0–A10 进阶与中英文本地化；此后每次启动自动比对 Steam `sts2.dll` 与 `.pck` 指纹（未更新时 0ms 放行，检测到 Steam 更新后静默自动重同步，设 `STS2_AUTO_SYNC=0` 可关闭）。已实测兼容 **Slay the Spire 2 v0.114.0 (Early Access)**。
-- **战斗常驻牌堆组件 + 零输入悬停确定性 RNG 透视**：手牌上方常驻 `queue` 栏直接展示实时抽牌顺序与跨洗牌预览，点击 `[抽/弃/耗]` 或按 `p` 可随时展开完整牌堆抽屉并自动随出牌同步；鼠标悬停即可在最右侧无遮挡查看 13+ 种随机药水、**涅奥骨骰（2 件涅奥遗物 + 诅咒 + 附魔详情）**、失物盒、万花筒、树叶药膏、大小扭蛋/玩具箱、铅制镇纸、卷轴箱、变化牌顺序推演，以及全部诅咒/专属牌/附魔词条解释。
-- **三档撤回与可视化地图**：`u` 逐张撤回、`r` 重打本场、`b` 回退地图；重构终端风 SVG 拓扑地图，亮青色 `[+]` 标识休息处，悬停路线自动高亮并统计精英/火堆/商店数。
+<br />
+
+![Architecture](video-assets/08_architecture.svg)
+
+- **Engine 层（`engine/`）**：基于 .NET 9 的 `Sts2Headless` 直接加载用户本地的 `sts2.dll` 副本（由 `DllPatcher` 在本地注入极简无头视效兼容补丁），提供 JSONL 协议通信。
+- **Session 层（`shared/engine-session.mjs`）**：三大形态共用，负责 Steam 指纹自动检测与无感重同步、热备 `.NET` Worker 池以及三档确定性撤回。
+- **UI 层（`mcp-app/`、`web/`、`tui/`）**：通过 MCP App `visibility: ["app"]` 通道或本地 HTTP/TTY 直连 Session，不经过大模型上下文，**0 Token 消耗**。
+
+</details>
 
 ---
 
-## Credits & License
+## 📜 免责声明与致谢
 
-- Released under the [MIT License](LICENSE).
-- The headless Godot stub layer and initial simulator harness under `engine/src/` build upon [sts2-cli](https://github.com/wuhao21/sts2-cli) (MIT License).
-
-## Disclaimer
-
-This project is an independent, unofficial UI/accessibility bridge. **This repository contains ZERO game binaries (`sts2.dll`), textures, audio, `.pck` archives, or copyrighted game text from *Slay the Spire 2*.** You must own and install a legitimate Steam copy of *Slay the Spire 2* locally to build and run it.
+- **开源协议**：本项目以 [MIT License](LICENSE) 开源。
+- **上游致谢**：`engine/src/` 下的无头 Godot 桩与模拟器框架基于 [sts2-cli](https://github.com/wuhao21/sts2-cli)（MIT License）演进而来，特此致谢。
+- **版权与正版声明**：本项目为独立非官方 UI / 无障碍伪装桥接工具。**本仓库不包含任何《杀戮尖塔 2》的游戏二进制文件（`sts2.dll`）、贴图、音频、`.pck` 资源包或受版权保护的游戏文本。** 你必须拥有并在本地安装 Steam 正版《杀戮尖塔 2》方可构建和运行本项目。

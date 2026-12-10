@@ -174,9 +174,27 @@ body{
 .arrow-used{color:var(--dim2);border-style:dashed}
 .foe-item{cursor:pointer;padding:0 3px;border-radius:2px}
 .foe-item.tgt{background:color-mix(in srgb,var(--orange) 12%,transparent);border-bottom:1px solid var(--orange)}
+.foe-item.kill-hover{background:color-mix(in srgb,var(--red) 18%,transparent);outline:1px solid color-mix(in srgb,var(--red) 60%,transparent)}
 .potion{cursor:pointer;color:var(--purple);border-bottom:1px dashed transparent;padding:0 2px}
 .potion:hover{border-bottom-color:var(--purple)}
 .bar{letter-spacing:.5px}
+.bar-poison{color:#34d399}
+.bar-doom{color:#c084fc}
+.bar-lethal{color:#fb7185}
+.bar-combo{color:#facc15}
+:root[data-theme="light"] .bar-poison{color:#15803d}
+:root[data-theme="light"] .bar-doom{color:#7e22ce}
+:root[data-theme="light"] .bar-lethal{color:#dc2626}
+:root[data-theme="light"] .bar-combo{color:#b45309}
+.kill-tag{font-size:10px;padding:0 4px;border-radius:2px;margin-left:3px;font-weight:600;border:1px solid transparent}
+.kill-poison{color:#34d399;background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.4)}
+.kill-doom{color:#c084fc;background:rgba(192,132,252,.14);border-color:rgba(192,132,252,.4)}
+.kill-lethal{color:#fb7185;background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.45)}
+.kill-combo{color:#facc15;background:rgba(250,204,21,.14);border-color:rgba(250,204,21,.4)}
+:root[data-theme="light"] .kill-poison{color:#15803d;background:rgba(21,128,61,.1);border-color:rgba(21,128,61,.35)}
+:root[data-theme="light"] .kill-doom{color:#7e22ce;background:rgba(126,34,206,.1);border-color:rgba(126,34,206,.35)}
+:root[data-theme="light"] .kill-lethal{color:#dc2626;background:rgba(220,38,38,.1);border-color:rgba(220,38,38,.35)}
+:root[data-theme="light"] .kill-combo{color:#b45309;background:rgba(180,83,9,.1);border-color:rgba(180,83,9,.35)}
 .pips{color:var(--yellow);letter-spacing:1px}
 
 /* ---------- terminal SVG DAG map ---------- */

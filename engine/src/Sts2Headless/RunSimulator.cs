@@ -3394,6 +3394,25 @@ public class RunSimulator
         Log($"Between-act heal: {currentHp} → {newHp} (missing={missingHp}, ascension2+={RunManager.Instance.HasAscension((AscensionLevel)2)})");
     }
 
+    private void EnterActAncientIfPresent()
+    {
+        if (_runState == null) return;
+        var sp = _runState.Map?.StartingMapPoint;
+        if (sp != null && sp.PointType == MapPointType.Ancient && _runState.CurrentRoom is MapRoom)
+        {
+            Log($"Entering Act {_runState.CurrentActIndex + 1} Ancient at ({sp.coord.col},{sp.coord.row})");
+            RunManager.Instance.EnterMapCoord(sp.coord).GetAwaiter().GetResult();
+            _syncCtx.Pump();
+            WaitForActionExecutor();
+        }
+        else
+        {
+            // Fallback between-act heal only when no Ancient room was entered
+            // (AncientEventModel.BeforeEventStarted already performs the authentic heal).
+            HealBetweenActs();
+        }
+    }
+
     private Dictionary<string, object?> DoProceed(Player player)
     {
         Log("Proceeding");
@@ -3411,8 +3430,9 @@ public class RunSimulator
                     return GameOverState(true);
                 }
                 RunManager.Instance.EnterNextAct().GetAwaiter().GetResult();
+                _syncCtx.Pump();
                 WaitForActionExecutor();
-                HealBetweenActs();
+                EnterActAncientIfPresent();
                 return DetectDecisionPoint();
             }
         }
@@ -3708,7 +3728,8 @@ public class RunSimulator
         }
         else
         {
-            // Starting point — pick from starting row
+            // Starting point — if Act starts with an Ancient node, it MUST be entered first
+            // (cannot skip Act 2/3 Ancient straight into row 1 nodes).
             var startPoint = map.StartingMapPoint;
             choices = new List<Dictionary<string, object?>>
             {
@@ -3719,8 +3740,7 @@ public class RunSimulator
                     ["type"] = startPoint.PointType.ToString(),
                 }
             };
-            // Add all children of start point as well since we can travel to them
-            if (startPoint.Children != null)
+            if (startPoint.PointType != MapPointType.Ancient && startPoint.Children != null)
             {
                 foreach (var child in startPoint.Children)
                 {
@@ -3927,12 +3947,36 @@ public class RunSimulator
                 // Enemy powers
                 var ePowers = e.Powers?.Select(pw => new Dictionary<string, object?>
                 {
+                    ["id"] = pw.Id.Entry,
                     ["name"] = _loc.Power(pw.Id.Entry),
                     ["description"] = _loc.Bilingual("powers", pw.Id.Entry + ".description"),
                     ["amount"] = pw.Amount,
                 }).ToList();
 
-                return new Dictionary<string, object?>
+                // Exact delayed-kill calculations directly from sts2.dll (Poison & Doom)
+                int poisonDmg = 0;
+                int doomAmt = 0;
+                bool isDoomed = false;
+                try
+                {
+                    var poison = e.GetPower<PoisonPower>();
+                    if (poison != null) poisonDmg = poison.CalculateTotalDamageNextTurn();
+                }
+                catch { }
+                try
+                {
+                    var doom = e.GetPower<DoomPower>();
+                    if (doom != null)
+                    {
+                        doomAmt = doom.Amount;
+                        isDoomed = DoomPower.GetDoomedCreatures(new[] { e }).Count > 0;
+                    }
+                }
+                catch { }
+                bool poisonLethal = poisonDmg > 0 && poisonDmg >= e.CurrentHp;
+                bool doomLethal = isDoomed || (doomAmt > 0 && (e.CurrentHp - poisonDmg) <= doomAmt);
+
+                var enemyDict = new Dictionary<string, object?>
                 {
                     ["index"] = i,
                     ["name"] = _loc.Monster(e.Monster?.Id.Entry ?? "UNKNOWN"),
@@ -3943,6 +3987,11 @@ public class RunSimulator
                     ["intends_attack"] = e.Monster?.IntendsToAttack ?? false,
                     ["powers"] = ePowers?.Count > 0 ? ePowers : null,
                 };
+                if (poisonDmg > 0) enemyDict["poison_damage"] = poisonDmg;
+                if (doomAmt > 0) enemyDict["doom_amount"] = doomAmt;
+                if (poisonLethal) enemyDict["poison_lethal"] = true;
+                if (doomLethal) enemyDict["doom_lethal"] = true;
+                return enemyDict;
             }).ToList() ?? new();
 
         // Player powers/buffs
@@ -4115,7 +4164,7 @@ public class RunSimulator
                 RunManager.Instance.EnterNextAct().GetAwaiter().GetResult();
                 _syncCtx.Pump();
                 WaitForActionExecutor();
-                HealBetweenActs();
+                EnterActAncientIfPresent();
             }
             catch (Exception ex) { Log($"EnterNextAct: {ex.Message}"); }
             return DetectDecisionPoint();

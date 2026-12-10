@@ -417,12 +417,102 @@ function fillVars(text, vars) {
   });
 }
 
-function bar(cur, max, w = 8) {
+function bar(cur, max, w = 8, extraCls = "") {
   const n = Math.max(0, Math.min(w, Math.round((cur / Math.max(1, max)) * w)));
+  const cls = extraCls ? "bar " + extraCls : "bar";
   return (
-    '<span class="bar">' + "█".repeat(n) + "</span>" +
+    '<span class="' + cls + '">' + "█".repeat(n) + "</span>" +
     '<span class="dim" style="opacity:.3">' + "░".repeat(w - n) + "</span>"
   );
+}
+
+function getCardDamageForEnemy(card, enemyIdx, st) {
+  if (!card || !Array.isArray(card.damage_by_target) || !card.damage_by_target.length) return 0;
+  const row = card.damage_by_target.find((r) => r.target_index === enemyIdx);
+  if (!row || row.damage == null) return 0;
+  let dmg = row.total_damage != null ? row.total_damage : (row.damage * (row.repeat || 1));
+  if (card.costs_x && st?.energy != null) {
+    // X-cost cards scale by current energy when damage_by_target reports per-hit damage
+    if (row.repeat == null && row.total_damage == null) dmg = row.damage * Math.max(0, st.energy);
+  }
+  const replayMult = (card.replay_count || 0) + 1;
+  return Math.max(0, dmg * replayMult);
+}
+
+function computeEnemyLethal(e, enemyIdx, st, hoverCardIdx = -1) {
+  if (!e || e.hp <= 0) return { barCls: "", tagHtml: "", hoverKill: false };
+  const poisonDmg = e.poison_damage || 0;
+  const doomAmt = e.doom_amount || 0;
+  const poisonLethal = Boolean(e.poison_lethal || (poisonDmg > 0 && poisonDmg >= e.hp));
+  const doomLethal = Boolean(e.doom_lethal || (doomAmt > 0 && (e.hp - poisonDmg) <= doomAmt));
+
+  const effHp = e.hp + (e.block || 0);
+  const hand = st?.hand || [];
+  const energy = Math.max(0, st?.energy ?? 0);
+  const stars = Math.max(0, st?.stars ?? 0);
+
+  // Check if the currently hovered hand card alone kills this enemy
+  let hoverKill = false;
+  let hoverDirectKill = false;
+  if (hoverCardIdx >= 0 && hand[hoverCardIdx]) {
+    const hc = hand[hoverCardIdx];
+    const hcCost = hc.costs_x ? 0 : Math.max(0, hc.cost ?? 0);
+    const hcStars = hc.star_cost || 0;
+    if (hc.can_play !== false && hcCost <= energy && hcStars <= stars) {
+      const hdmg = getCardDamageForEnemy(hc, enemyIdx, st);
+      if (hdmg > 0) {
+        if (hdmg >= effHp) { hoverKill = true; hoverDirectKill = true; }
+        else {
+          const hpAfter = e.hp - Math.max(0, hdmg - (e.block || 0));
+          if ((poisonDmg > 0 && hpAfter <= poisonDmg) || (doomAmt > 0 && (hpAfter - poisonDmg) <= doomAmt)) {
+            hoverKill = true;
+          }
+        }
+      }
+    }
+  }
+
+  // Exact 0-1 knapsack DP over playable cards in hand within current energy
+  const dp = new Array(energy + 1).fill(0);
+  let freeDmg = 0;
+  for (const c of hand) {
+    if (c.can_play === false) continue;
+    if ((c.star_cost || 0) > stars) continue;
+    const dmg = getCardDamageForEnemy(c, enemyIdx, st);
+    if (dmg <= 0) continue;
+    const cost = c.costs_x ? energy : Math.max(0, c.cost ?? 0);
+    if (cost > energy) continue;
+    if (cost === 0) {
+      freeDmg += dmg;
+    } else {
+      for (let en = energy; en >= cost; en--) {
+        if (dp[en - cost] + dmg > dp[en]) dp[en] = dp[en - cost] + dmg;
+      }
+    }
+  }
+  const maxBurst = freeDmg + dp[energy];
+  const directLethal = maxBurst >= effHp;
+  const hpAfterBurst = e.hp - Math.max(0, maxBurst - (e.block || 0));
+  const comboPoisonKill = !poisonLethal && poisonDmg > 0 && maxBurst > 0 && hpAfterBurst <= poisonDmg;
+  const comboDoomKill = !doomLethal && doomAmt > 0 && maxBurst > 0 && (hpAfterBurst - poisonDmg) <= doomAmt;
+
+  if (hoverDirectKill) {
+    return { barCls: "bar-lethal", tagHtml: '<span class="kill-tag kill-lethal">单卡斩</span>', hoverKill: true };
+  }
+  if (poisonLethal) {
+    return { barCls: "bar-poison", tagHtml: '<span class="kill-tag kill-poison">毒杀</span>', hoverKill };
+  }
+  if (doomLethal) {
+    return { barCls: "bar-doom", tagHtml: '<span class="kill-tag kill-doom">灾厄杀</span>', hoverKill };
+  }
+  if (directLethal) {
+    return { barCls: "bar-lethal", tagHtml: '<span class="kill-tag kill-lethal">可斩杀</span>', hoverKill };
+  }
+  if (hoverKill || comboPoisonKill || comboDoomKill) {
+    const lbl = hoverKill ? "单卡补斩" : comboPoisonKill ? "补毒斩" : "补灾斩";
+    return { barCls: "bar-combo", tagHtml: '<span class="kill-tag kill-combo">' + lbl + "</span>", hoverKill };
+  }
+  return { barCls: "", tagHtml: "", hoverKill: false };
 }
 function pips(cur, max) {
   let s = "";
@@ -561,6 +651,27 @@ function syncUndoButtons(meta) {
 /* =========================================================
    底部常驻状态栏
    ========================================================= */
+function renderFoeLine(st, enemies, multi, tgt, hoverCardIdx = -1) {
+  $("foe-line").innerHTML = '<span class="dim">foe    </span>' +
+    enemies.map((e, i) => {
+      const dead = e.hp <= 0;
+      const isTgt = multi && i === tgt && !dead;
+      const pwrHtml = renderPowersHtml(e.powers);
+      const lth = dead ? { barCls: "", tagHtml: "", hoverKill: false } : computeEnemyLethal(e, i, st, hoverCardIdx);
+      const hpNumCls = dead ? "dim" : (lth.barCls || (multi ? "r" : ""));
+      const head = (isTgt ? '<span class="o">▸</span>' : "") +
+        (multi ? '<span class="dim">' + ("①②③④⑤⑥"[i] || (i + 1)) + "</span>" : "") +
+        '<span class="' + (dead ? "dim" : "") + '">' + esc(e.name) + "</span>";
+      const inner = multi
+        ? head + " " + bar(e.hp, e.max_hp, 5, lth.barCls) + ' <span class="' + hpNumCls + '">' + e.hp + "</span>/" + e.max_hp +
+          (e.block ? ' <span class="b">(' + e.block + ")</span>" : "") + lth.tagHtml + " " + intentTxt(e) + pwrHtml
+        : head + "  hp " + bar(e.hp, e.max_hp, 8, lth.barCls) + ' <b class="' + hpNumCls + '">' + e.hp + "/" + e.max_hp + "</b>" +
+          (e.block ? '  <span class="b">blk ' + e.block + "</span>" : "") + lth.tagHtml +
+          '  <span class="dim">intent</span> ' + intentTxt(e) + pwrHtml;
+      return '<span class="foe-item' + (isTgt ? " tgt" : "") + (lth.hoverKill ? " kill-hover" : "") + '" data-enemy-idx="' + i + '">' + inner + "</span>";
+    }).join("  ");
+}
+
 function renderPanel(st) {
   syncUndoButtons(st?._meta || S.runMeta);
 
@@ -624,22 +735,7 @@ function renderPanel(st) {
     const multi = enemies.length > 1;
     const tgt = clampTargetIdx(enemies);
     $("row-foe").style.display = "";
-    $("foe-line").innerHTML = '<span class="dim">foe    </span>' +
-      enemies.map((e, i) => {
-        const dead = e.hp <= 0;
-        const isTgt = multi && i === tgt && !dead;
-        const pwrHtml = renderPowersHtml(e.powers);
-        const head = (isTgt ? '<span class="o">▸</span>' : "") +
-          (multi ? '<span class="dim">' + ("①②③④⑤⑥"[i] || (i + 1)) + "</span>" : "") +
-          '<span class="' + (dead ? "dim" : "") + '">' + esc(e.name) + "</span>";
-        const inner = multi
-          ? head + ' <span class="' + (dead ? "dim" : "r") + '">' + e.hp + "</span>/" + e.max_hp +
-            (e.block ? ' <span class="b">(' + e.block + ")</span>" : "") + " " + intentTxt(e) + pwrHtml
-          : head + "  hp " + bar(e.hp, e.max_hp) + " <b>" + e.hp + "/" + e.max_hp + "</b>" +
-            (e.block ? '  <span class="b">blk ' + e.block + "</span>" : "") +
-            '  <span class="dim">intent</span> ' + intentTxt(e) + pwrHtml;
-        return '<span class="foe-item' + (isTgt ? " tgt" : "") + '" data-enemy-idx="' + i + '">' + inner + "</span>";
-      }).join("  ");
+    renderFoeLine(st, enemies, multi, tgt, S.hoverCardIdx ?? -1);
   } else {
     const phaseTxt = {
       setup: "setup · 选择角色 / 模式 / 进阶开局",
@@ -2398,6 +2494,15 @@ function positionTip(el) {
 }
 
 document.addEventListener("mouseover", (e) => {
+  const cardEl = e.target.closest?.("#hand .card");
+  if (cardEl && S.st?.decision === "combat_play") {
+    const ci = Number(cardEl.dataset.i);
+    if (S.hoverCardIdx !== ci) {
+      S.hoverCardIdx = ci;
+      const enemies = S.st.enemies || [];
+      if (enemies.length) renderFoeLine(S.st, enemies, enemies.length > 1, clampTargetIdx(enemies), ci);
+    }
+  }
   const el = e.target.closest?.("[data-tip]");
   if (!el) return;
   activeTipEl = el;
@@ -2469,6 +2574,13 @@ document.addEventListener("mouseover", (e) => {
   }, 90);
 });
 document.addEventListener("mouseout", (e) => {
+  const cardEl = e.target.closest?.("#hand .card");
+  if (cardEl && S.hoverCardIdx != null && S.hoverCardIdx >= 0) {
+    S.hoverCardIdx = -1;
+    if (S.st?.decision === "combat_play" && S.st.enemies?.length) {
+      renderFoeLine(S.st, S.st.enemies, S.st.enemies.length > 1, clampTargetIdx(S.st.enemies), -1);
+    }
+  }
   const el = e.target.closest?.("[data-tip]");
   if (el) {
     activeTipEl = null;

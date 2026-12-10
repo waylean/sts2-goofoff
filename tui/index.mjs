@@ -410,7 +410,21 @@ function buildLeftLines(leftW) {
       if (e.hp <= 0) return;
       const tgt = i === T.targetIdx ? `${A.brightRed}◎${A.rst}` : " ";
       const intent = (e.intents || []).map((it) => (it.damage != null ? `攻${it.damage}${it.hits > 1 ? "×" + it.hits : ""}` : it.type)).join("+");
-      out.push(` ${tgt} ${A.brightWhite}${e.name}${A.rst} ${A.brightRed}${e.hp}/${e.max_hp}${A.rst}${e.block ? ` ${A.cyan}挡${e.block}${A.rst}` : ""} ${A.yellow}[${intent}]${A.rst}`);
+      let hpCol = A.brightRed;
+      let killTag = "";
+      if (e.poison_lethal) { hpCol = A.brightGreen; killTag = ` ${A.brightGreen}[毒杀]${A.rst}`; }
+      else if (e.doom_lethal) { hpCol = A.brightMagenta; killTag = ` ${A.brightMagenta}[灾厄杀]${A.rst}`; }
+      else {
+        const maxD = (st.hand || []).reduce((acc, c) => {
+          if (c.can_play === false) return acc;
+          const row = (c.damage_by_target || []).find((r) => r.target_index === i);
+          if (!row || row.damage == null) return acc;
+          const d = (row.total_damage != null ? row.total_damage : row.damage * (row.repeat || 1)) * ((c.replay_count || 0) + 1);
+          return acc + d;
+        }, 0);
+        if (maxD >= e.hp + (e.block || 0)) { hpCol = A.brightYellow; killTag = ` ${A.brightYellow}[可斩杀]${A.rst}`; }
+      }
+      out.push(` ${tgt} ${A.brightWhite}${e.name}${A.rst} ${hpCol}${e.hp}/${e.max_hp}${A.rst}${e.block ? ` ${A.cyan}挡${e.block}${A.rst}` : ""}${killTag} ${A.yellow}[${intent}]${A.rst}`);
     });
     out.push("");
     out.push(`${A.bold}手牌${A.rst} ${A.dim}(1-9 出牌 · e 结束回合 · u 撤回 · r 重打 · b 回图)${A.rst}`);

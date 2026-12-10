@@ -2696,6 +2696,7 @@ function runCommand(text) {
     return;
   }
 
+  if (/^\/?(reload|restart)$/.test(low)) { reloadEngine(); return; }
   if (/^\/?(view|work)$/.test(low)) { togglePanic(true); return; }
   if (/^\/?(map|m)(\s+local|\s+full)?$/.test(low)) {
     const mm = low.match(/\b(local|full)\b/);
@@ -2793,7 +2794,28 @@ $("btn-deck").onclick = () => showDeck();
 $("btn-undo").onclick = () => undoStep();
 $("btn-retry").onclick = () => retryRoom();
 $("btn-back").onclick = () => rollback();
+async function reloadEngine() {
+  userLine("reload");
+  line("sync", "正在热重启引擎并保留当前进度...", "t-io");
+  const r = await api({ cmd: "reload" });
+  if (!r || r.type === "error") {
+    line("err", esc(r?.message || "热重启引擎失败"), "t-err");
+    return;
+  }
+  if (r.catalog) S.catalog = r.catalog;
+  if (r.meta) S.runMeta = r.meta;
+  if (r.sync_notice?.text) line("sync", esc(r.sync_notice.text), r.sync_notice.level === "ok" ? "t-reward" : "t-err");
+  if (r.resumed && r.state && r.state.decision) {
+    line("ok", "引擎热重启完成 · 已无缝续上当前进度", "t-ok");
+    await apply(r.state);
+  } else {
+    line("ok", "引擎热重启完成", "t-ok");
+    showCharSelect(false);
+  }
+}
+
 $("btn-new").onclick = () => showCharSelect(true);
+$("btn-reload").onclick = () => reloadEngine();
 $("btn-ctx").onclick = () => attachCoachContext();
 $("btn-panic").onclick = () => togglePanic();
 

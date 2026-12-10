@@ -710,6 +710,15 @@ async function main() {
     } else if (str === "r") {
       const r = await engine.handleCommand({ cmd: "restart_combat" });
       if (r?.type !== "error") { T.st = r; T.statusMsg = "已重打本场"; } else T.statusMsg = r.message;
+    } else if (str === "R") {
+      T.statusMsg = "正在热重启引擎...";
+      await draw();
+      const r = await engine.handleCommand({ cmd: "reload" });
+      if (r?.type === "reload_ok") {
+        if (r.catalog) T.catalog = r.catalog;
+        if (r.resumed && r.state) { T.st = r.state; T.phase = "play"; T.statusMsg = "已热重启引擎并续档"; }
+        else T.statusMsg = "已热重启引擎";
+      } else T.statusMsg = r?.message || "热重启失败";
     } else if (str === "b") {
       const r = await engine.handleCommand({ cmd: "rollback" });
       if (r?.type !== "error") { T.st = r; T.statusMsg = "已退回地图"; } else T.statusMsg = r.message;

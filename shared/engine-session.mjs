@@ -193,6 +193,7 @@ export class HeadlessEngine {
     this.meta = null;
     this._autoSyncChecked = false;
     this._resumeAttempted = false;
+    this._dllMtimeMs = 0;
     this.syncNotice = null;
 
     this.roomCheckpoint = null;
@@ -296,6 +297,20 @@ export class HeadlessEngine {
     }
   }
 
+  _getDllMtimeMs() {
+    try {
+      return fs.statSync(this.paths.headlessDll).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
+  _isDllUpdated() {
+    if (!this._dllMtimeMs) return false;
+    const nowMtime = this._getDllMtimeMs();
+    return nowMtime > 0 && nowMtime !== this._dllMtimeMs;
+  }
+
   async _ensureActive() {
     this._runAutoSyncIfNeeded(false);
     if (this.active && this.active.isAlive()) {
@@ -312,10 +327,110 @@ export class HeadlessEngine {
         return this.active;
       }
     }
+    this._dllMtimeMs = this._getDllMtimeMs();
     this.active = new EngineWorker(this.paths);
     await this.active.readyPromise;
     this._warmStandby();
     return this.active;
+  }
+
+  async _hardRestartWorkers() {
+    const oldActive = this.active;
+    const oldStandby = this.standby;
+    this.active = null;
+    this.standby = null;
+    if (oldActive) {
+      if (oldActive.logs.length) this.logs = oldActive.logs.slice(-300);
+      oldActive.kill();
+    }
+    if (oldStandby) oldStandby.kill();
+    this.catalog = null;
+    this._autoSyncChecked = false;
+    return await this._ensureActive();
+  }
+
+  async _reloadEngine() {
+    // Preserve active run state before killing workers (exact mid-room replay if available,
+    // otherwise live checkpoint or last saved checkpoint on disk).
+    const hadMidRoom = Boolean(this.roomCheckpoint && this.enterAction);
+    const savedRoomCp = this.roomCheckpoint;
+    const savedEnter = this.enterAction;
+    const savedLog = [...this.actionLog];
+    let savedCp = this.fallbackCheckpoint || this.roomCheckpoint || null;
+
+    if (!hadMidRoom && this.lastState && this.lastState.decision !== "game_over" && this.active?.isAlive()) {
+      try {
+        const freshCp = await this._captureCheckpoint(this.active);
+        if (freshCp) savedCp = freshCp;
+      } catch {
+        // fall back to cached/disk checkpoint
+      }
+    }
+    if (!savedCp && fs.existsSync(this.checkpointPath)) {
+      try {
+        const raw = fs.readFileSync(this.checkpointPath, "utf8");
+        if (raw && raw.length >= 20) savedCp = raw;
+      } catch {
+        // ignore
+      }
+    }
+
+    const w = await this._hardRestartWorkers();
+    try {
+      const cat = await w.send({ cmd: "get_catalog", lang: "zh" });
+      if (cat?.type === "catalog") this.catalog = cat;
+    } catch {
+      // ignore
+    }
+
+    let state = null;
+    if (hadMidRoom && savedRoomCp && savedEnter) {
+      const actions = [savedEnter, ...savedLog];
+      const replayed = await w.send({
+        cmd: "replay_actions",
+        json: savedRoomCp,
+        actions,
+        lang: "zh",
+      });
+      if (replayed && replayed.type === "decision" && replayed.decision) {
+        state = replayed;
+        this.roomCheckpoint = savedRoomCp;
+        this.enterAction = savedEnter;
+        this.actionLog = savedLog;
+        this.fallbackCheckpoint = savedCp || savedRoomCp;
+      }
+    }
+    if (!state && savedCp) {
+      const loaded = await w.send({ cmd: "load_save", json: savedCp, lang: "zh" });
+      if (loaded && loaded.type === "decision" && loaded.decision && loaded.decision !== "game_over") {
+        state = loaded;
+        this.roomCheckpoint = savedCp;
+        this.fallbackCheckpoint = savedCp;
+        this.enterAction = null;
+        this.actionLog = [];
+      }
+    }
+
+    if (state) {
+      const prefs = this.loadPrefs();
+      this.lastState = state;
+      this.meta = this.meta || {
+        character: state.player?.character || prefs.character || "Ironclad",
+        gameMode: state.context?.game_mode ?? prefs.gameMode ?? "Standard",
+        isCustom: prefs.isCustom,
+        modifiers: prefs.modifiers || [],
+        ascension: state.context?.ascension ?? prefs.ascension ?? 10,
+      };
+    }
+
+    return {
+      type: "reload_ok",
+      resumed: Boolean(state),
+      state: state ? this._attachMeta(state) : null,
+      meta: this.meta,
+      catalog: this.catalog,
+      sync_notice: this.syncNotice,
+    };
   }
 
   async _swapFreshWorker() {
@@ -417,6 +532,9 @@ export class HeadlessEngine {
 
       if (cmd === "get_init") {
         try {
+          if (this.active && this._isDllUpdated()) {
+            await this._reloadEngine();
+          }
           const w = await this._ensureActive();
           if (!this.catalog) {
             const cat = await w.send({ cmd: "get_catalog", lang: "zh" });
@@ -444,6 +562,14 @@ export class HeadlessEngine {
             prefs: this.loadPrefs(),
             logs: this.logs.slice(-200),
           };
+        }
+      }
+
+      if (cmd === "reload") {
+        try {
+          return await this._reloadEngine();
+        } catch (err) {
+          return { type: "error", message: `热重启引擎失败: ${err?.message || err}` };
         }
       }
 

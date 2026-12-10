@@ -772,6 +772,10 @@ function renderPanel(st) {
     $("row-mech").style.display = "none";
     $("row-relic").style.display = "none";
     $("row-potion").style.display = "none";
+    $("row-piles").style.display = "none";
+    $("pile-drawer").style.display = "none";
+    S.pileTab = null;
+    S.pileData = null;
     $("hand").innerHTML = "";
     return;
   }
@@ -804,10 +808,7 @@ function renderPanel(st) {
           (st.osty.block ? "(" + st.osty.block + ")" : "") + "</span>"
         : '  <span class="dim">奥斯提(阵亡)</span>';
     }
-    const exCnt = st.exhaust_pile_count || 0;
-    self += '  <span class="dim" style="cursor:help;border-bottom:1px dotted var(--dim2)" data-peek-piles="1" data-tip="<div class=\'tt\'>牌堆预测</div><div class=\'td\'>正在读取抽牌堆与洗牌顺序…</div>">r' + (st.round || 0) + " · " +
-      (st.draw_pile_count || 0) + "/" + (st.discard_pile_count || 0) +
-      (exCnt > 0 ? '/<span class="p">' + exCnt + "</span>" : "/0") + "</span>";
+    self += '  <span class="dim">r' + (st.round || 0) + "</span>";
     // 汇总本回合所有存活敌人的合计来袭伤害 vs 当前格挡（显式按攻击意图类型过滤）
     let totalInc = 0;
     for (const en of enemies) {
@@ -948,13 +949,16 @@ function renderPanel(st) {
     hand.innerHTML = "";
   }
 
-  // 若玩家在当前战斗中打开了 peek，则每次出牌/喝药/换回合后自动静默刷新，保持与牌堆实时同步
+  // 战斗内常驻牌堆组件（抽牌堆顺序 / 弃牌堆 / 消耗堆 + 实时 Peek 同步）
   if (isCombat) {
-    if (S.peekLiveEl && document.body.contains(S.peekLiveEl)) {
-      refreshLivePeek();
-    }
+    $("row-piles").style.display = "";
+    renderPileWidget(st);
+    refreshPileWidget();
   } else {
-    S.peekLiveEl = null;
+    $("row-piles").style.display = "none";
+    $("pile-drawer").style.display = "none";
+    S.pileTab = null;
+    S.pileData = null;
   }
 }
 
@@ -2244,67 +2248,145 @@ function drawMap(map, selectable, initialMode) {
 /* =========================================================
    深度 Peek（抽牌+跨洗牌 / 药水悬停 / 变化牌） & 三级撤回
    ========================================================= */
-let _livePeekSeq = 0;
+let _pilePeekSeq = 0;
 
-function renderPeekRowsHtml(r) {
-  const draw = r.draw || [];
-  const disc = r.discard || [];
-  const ex = r.exhaust || [];
-  const nextShuf = r.next_shuffle || [];
-  const rows = [];
-  const mk = (body) =>
-    '<div class="ln"><span class="ts">' + now() +
-    '</span><span class="tag t-hand">[peek]</span><span class="body">' + body + "</span></div>";
-  rows.push(mk("抽牌堆 " + (r.draw_count || 0) + " · 弃牌堆 " + (r.discard_count || 0) +
-    " · 消耗堆 " + (r.exhaust_count || 0) + " · 手牌 " + (r.hand_count || 0) +
-    ' <span class="dim">(实时同步)</span>'));
-  if (draw.length) {
-    rows.push(mk('<span class="dim">下一张→</span> ' + draw.map((c, i) => {
-      const stat = cardStat(c);
-      return (i === 0 ? '<span class="o">▸</span>' : "") + cardNameHtml(c) +
-        (stat ? '<span class="dim">(' + esc(stat) + ")</span>" : "") + cardTagsHtml(c);
-    }).join("  ")));
-  }
-  if (nextShuf.length) {
-    rows.push(mk('<span class="dim">洗牌后→</span> ' + nextShuf.slice(0, 12).map((c) => cardNameHtml(c) + cardTagsHtml(c)).join("  ") +
-      (nextShuf.length > 12 ? " …" : "")));
-  } else if (disc.length) {
-    rows.push(mk('<span class="dim">弃牌堆 </span> ' + disc.slice(0, 12).map((c) => cardNameHtml(c)).join("  ") +
-      (disc.length > 12 ? " …" : "")));
-  }
-  if (ex.length) {
-    rows.push(mk('<span class="p">消耗堆 </span> ' + ex.slice(0, 15).map((c) => cardNameHtml(c)).join("  ") +
-      (ex.length > 15 ? " …" : "")));
-  }
-  return rows.join("");
+function pileCardChipHtml(c, ordIdx) {
+  const tip = cardTipHtml(c).replace(/"/g, "&quot;");
+  const costTxt = cardCostText(c);
+  const isNext = ordIdx === 0;
+  const ordHtml = ordIdx != null
+    ? '<span class="pile-ord">' + (isNext ? "1▸" : (ordIdx + 1)) + "</span>"
+    : "";
+  const costHtml = costTxt ? '<span class="pile-cost">[' + esc(costTxt) + "]</span>" : "";
+  return '<span class="pile-chip' + (isNext ? " is-next" : "") + '" data-tip="' + tip + '">' +
+    ordHtml + costHtml + cardNameHtml(c) + cardTagsHtml(c) + "</span>";
 }
 
-async function refreshLivePeek() {
-  if (!S.peekLiveEl || !document.body.contains(S.peekLiveEl)) return;
-  const seq = ++_livePeekSeq;
+function pileMiniCardHtml(c, isFirst) {
+  const tip = cardTipHtml(c).replace(/"/g, "&quot;");
+  return '<span class="pile-mini" data-tip="' + tip + '">' +
+    (isFirst ? '<span class="o">▸</span>' : "") + cardNameHtml(c) + cardTagsHtml(c) + "</span>";
+}
+
+function renderPileWidget(st) {
+  const curSt = st || S.st || {};
+  const pk = S.pileData;
+  const drawCnt = pk?.draw_count ?? curSt.draw_pile_count ?? 0;
+  const discCnt = pk?.discard_count ?? curSt.discard_pile_count ?? 0;
+  const exCnt = pk?.exhaust_count ?? curSt.exhaust_pile_count ?? 0;
+  const tab = S.pileTab;
+
+  const btn = (id, label, cls) =>
+    '<button type="button" class="pile-btn ' + cls + (tab === id ? " on" : "") +
+    '" data-pile-tab="' + id + '">' + label + (tab === id ? " ▴" : " ▾") + "</button>";
+
+  // 单行实时抽牌顺序预览（含跨洗牌边界）
+  let previewHtml = "";
+  if (pk && pk.type === "peek") {
+    const draw = pk.draw || [];
+    const nextShuf = pk.next_shuffle || [];
+    const parts = [];
+    if (draw.length) {
+      parts.push(draw.slice(0, 6).map((c, i) => pileMiniCardHtml(c, i === 0)).join('<span class="dim">·</span>'));
+      if (draw.length > 6) parts.push('<span class="dim">…</span>');
+    }
+    if (draw.length < 5 && nextShuf.length) {
+      const need = Math.max(2, 6 - draw.length);
+      parts.push('<span class="o">↻</span> ' +
+        nextShuf.slice(0, need).map((c, i) => pileMiniCardHtml(c, !draw.length && i === 0)).join('<span class="dim">·</span>') +
+        (nextShuf.length > need ? '<span class="dim">…</span>' : ""));
+    }
+    if (parts.length) {
+      previewHtml = '<span class="pile-next">' + parts.join("  ") + "</span>";
+    } else {
+      previewHtml = '<span class="pile-next dim">牌堆为空</span>';
+    }
+  } else {
+    previewHtml = '<span class="pile-next dim">同步牌堆顺序…</span>';
+  }
+
+  $("pile-line").innerHTML =
+    '<span class="pile-bar"><span class="dim">queue  </span>' +
+    btn("draw", "抽 " + drawCnt, "p-draw") +
+    btn("discard", "弃 " + discCnt, "p-disc") +
+    btn("exhaust", "耗 " + exCnt, "p-exh" + (exCnt > 0 ? " has" : "")) +
+    previewHtml + "</span>";
+
+  const drawer = $("pile-drawer");
+  if (!tab) {
+    drawer.style.display = "none";
+    return;
+  }
+  drawer.style.display = "";
+  if (!pk || pk.type !== "peek") {
+    drawer.innerHTML = '<div class="dim">正在读取牌堆数据…</div>';
+    return;
+  }
+
+  const hdr =
+    '<div class="pile-dhdr">' +
+      '<div class="pile-dtabs">' +
+        btn("draw", "抽牌堆(顺序) " + drawCnt, "p-draw") +
+        btn("discard", "弃牌堆 " + discCnt, "p-disc") +
+        btn("exhaust", "消耗堆 " + exCnt, "p-exh" + (exCnt > 0 ? " has" : "")) +
+      "</div>" +
+      '<button type="button" class="pile-dclose" data-pile-close="1">[收起 p]</button>' +
+    "</div>";
+
+  let body = "";
+  if (tab === "draw") {
+    const draw = pk.draw || [];
+    const nextShuf = pk.next_shuffle || [];
+    body += draw.length
+      ? '<div class="pile-grid">' + draw.map((c, i) => pileCardChipHtml(c, i)).join("") + "</div>"
+      : '<div class="dim">当前抽牌堆为空（下次抽牌将触发洗牌）</div>';
+    if (nextShuf.length) {
+      body += '<div class="pile-sec-lbl">↻ 下次洗牌后顺序（' + nextShuf.length + (discCnt > nextShuf.length ? "/" + discCnt : "") + " 张）</div>" +
+        '<div class="pile-grid">' + nextShuf.map((c, i) => pileCardChipHtml(c, draw.length ? null : i)).join("") + "</div>";
+    }
+  } else if (tab === "discard") {
+    const disc = pk.discard || [];
+    body += disc.length
+      ? '<div class="pile-grid">' + disc.map((c) => pileCardChipHtml(c, null)).join("") + "</div>"
+      : '<div class="dim">弃牌堆为空</div>';
+    if (pk.next_shuffle?.length) {
+      body += '<div class="pile-sec-lbl">提示：下次洗牌后的精确抽牌顺序已同步显示在 <span class="c" style="cursor:pointer;text-decoration:underline" data-pile-tab="draw">抽牌堆(顺序)</span> 下方</div>';
+    }
+  } else if (tab === "exhaust") {
+    const ex = pk.exhaust || [];
+    body += ex.length
+      ? '<div class="pile-grid">' + ex.map((c) => pileCardChipHtml(c, null)).join("") + "</div>"
+      : '<div class="dim">本场尚未消耗卡牌</div>';
+  }
+  drawer.innerHTML = hdr + body;
+}
+
+async function refreshPileWidget() {
+  if (S.st?.decision !== "combat_play") return;
+  const seq = ++_pilePeekSeq;
   const r = await api({ cmd: "peek" });
-  if (seq !== _livePeekSeq || !S.peekLiveEl || !document.body.contains(S.peekLiveEl)) return;
+  if (seq !== _pilePeekSeq || S.st?.decision !== "combat_play") return;
   if (!r || r.type !== "peek") return;
-  S.peekLiveEl.innerHTML = renderPeekRowsHtml(r);
+  S.pileData = r;
+  renderPileWidget(S.st);
 }
 
-async function showPeek() {
-  const seq = ++_livePeekSeq;
-  const r = await api({ cmd: "peek" });
-  if (seq !== _livePeekSeq) return;
-  if (!r || r.type !== "peek") {
+function togglePileTab(tab) {
+  if (S.st?.decision !== "combat_play") {
     line("peek", "不在战斗里，没有牌堆可看", "t-io");
     return;
   }
-  if (S.peekLiveEl && document.body.contains(S.peekLiveEl)) {
-    S.peekLiveEl.remove();
+  S.pileTab = S.pileTab === tab ? null : tab;
+  renderPileWidget(S.st);
+  if (S.pileTab) refreshPileWidget();
+}
+
+async function showPeek() {
+  if (S.st?.decision !== "combat_play") {
+    line("peek", "不在战斗里，没有牌堆可看", "t-io");
+    return;
   }
-  const box = document.createElement("div");
-  box.className = "peek-live-box";
-  box.innerHTML = renderPeekRowsHtml(r);
-  $("log").appendChild(box);
-  S.peekLiveEl = box;
-  trim();
+  togglePileTab(S.pileTab || "draw");
 }
 
 async function showTransformPeek() {
@@ -2823,6 +2905,10 @@ document.addEventListener("mouseout", (e) => {
 
 document.addEventListener("click", (e) => {
   if (S.panic) return;
+  const pileClose = e.target.closest?.("[data-pile-close]");
+  if (pileClose) { S.pileTab = null; renderPileWidget(S.st); return; }
+  const pileBtn = e.target.closest?.("[data-pile-tab]");
+  if (pileBtn) { togglePileTab(pileBtn.dataset.pileTab); return; }
   const card = e.target.closest?.(".card");
   if (card) { play(Number(card.dataset.i)); return; }
   const dropPot = e.target.closest?.("[data-discard-potion]");

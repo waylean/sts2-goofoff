@@ -41,32 +41,28 @@
 <table>
   <tr>
     <td width="50%" align="center">
-      <b>Combat + Always-On Pile Order & Lethal HP Indicators</b><br />
+      <b>Combat · Live Pile Order & Lethal HP Bars</b><br />
       <img src="video-assets/04_combat_hand_peek_dark.png" alt="Combat Peek" />
     </td>
     <td width="50%" align="center">
-      <b>Press <code>Esc</code> · Instant Passing CI/CD Boss Key</b><br />
+      <b>Press <code>Esc</code> · Instant Passing CI/CD Log</b><br />
       <img src="video-assets/05_boss_key_esc_dark.png" alt="Boss Key" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <b>Zero-Typing Hover RNG Peek (Neow's Bones: 2 Relics + Curse + Enchant)</b><br />
-      <img src="video-assets/02_neows_bones_peek_dark.png" alt="Neow's Bones Peek" />
+      <b>Terminal SVG Topology Map · Route Highlight</b><br />
+      <img src="video-assets/03_svg_map_route_dark.png" alt="SVG Topology Map" />
     </td>
     <td width="50%" align="center">
-      <b>Terminal SVG Topology Map (Hover Route Highlight + DP Stats)</b><br />
-      <img src="video-assets/03_svg_map_route_dark.png" alt="SVG Topology Map" />
+      <b>Pure-Terminal TUI (Claude Code / Codex / DSH)</b><br />
+      <img src="video-assets/06_tui_terminal.svg" alt="Terminal TUI" />
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center">
-      <b>Pure-Terminal TUI (Claude Code / Codex / DSH / tmux)</b><br />
-      <img src="video-assets/06_tui_terminal.svg" alt="Terminal TUI" />
-    </td>
-    <td width="50%" align="center">
-      <b>All 6 Characters (incl. Fool) · 4 Modes · Default A10 Setup</b><br />
-      <img src="video-assets/01_setup_fool_a10_dark.png" alt="Setup Fool A10" />
+    <td colspan="2" align="center">
+      <b>All 6 Characters (incl. Fool) · 4 Modes · Default A10</b><br />
+      <img src="video-assets/01_setup_fool_a10_dark.png" alt="Setup Fool A10" width="68%" />
     </td>
   </tr>
 </table>

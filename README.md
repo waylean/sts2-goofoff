@@ -43,7 +43,7 @@
 <table>
   <tr>
     <td width="50%" align="center">
-      <b>战斗实景 + 实时牌堆顺序 & 斩杀血条</b><br />
+      <b>战斗实景 · 实时牌堆顺序 & 斩杀血条</b><br />
       <img src="video-assets/04_combat_hand_peek_dark.png" alt="战斗与牌堆预测" />
     </td>
     <td width="50%" align="center">
@@ -53,22 +53,18 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <b>零输入悬停 RNG 透视（涅奥骨骰：2 遗物 + 诅咒 + 附魔）</b><br />
-      <img src="video-assets/02_neows_bones_peek_dark.png" alt="涅奥骨骰悬停透视" />
+      <b>终端风 SVG 拓扑地图 · 悬停路线高亮</b><br />
+      <img src="video-assets/03_svg_map_route_dark.png" alt="SVG 拓扑地图" />
     </td>
     <td width="50%" align="center">
-      <b>重构终端风 SVG 拓扑地图（悬停路线高亮 + DP 统计）</b><br />
-      <img src="video-assets/03_svg_map_route_dark.png" alt="SVG 拓扑地图" />
+      <b>纯终端 TUI（Claude Code / Codex / DSH）</b><br />
+      <img src="video-assets/06_tui_terminal.svg" alt="纯终端 TUI" />
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center">
-      <b>纯终端 TUI（Claude Code / Codex / DSH / tmux 直接跑）</b><br />
-      <img src="video-assets/06_tui_terminal.svg" alt="纯终端 TUI" />
-    </td>
-    <td width="50%" align="center">
+    <td colspan="2" align="center">
       <b>全 6 角色（含愚者）· 4 模式 · 默认 A10 开局</b><br />
-      <img src="video-assets/01_setup_fool_a10_dark.png" alt="6 角色与 A10 开局" />
+      <img src="video-assets/01_setup_fool_a10_dark.png" alt="6 角色与 A10 开局" width="68%" />
     </td>
   </tr>
 </table>

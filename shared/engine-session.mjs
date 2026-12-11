@@ -172,9 +172,24 @@ class EngineWorker {
   }
 }
 
+function resolveDefaultLang(explicit) {
+  const raw = (explicit || process.env.STS2_LANG || "").toLowerCase();
+  if (raw.startsWith("en")) return "en";
+  if (raw.startsWith("zh")) return "zh";
+  const envLocale = (process.env.LC_ALL || process.env.LANG || "").toLowerCase();
+  if (envLocale) return envLocale.startsWith("zh") ? "zh" : "en";
+  try {
+    const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase();
+    return intlLocale.startsWith("zh") ? "zh" : "en";
+  } catch {
+    return "en";
+  }
+}
+
 export class HeadlessEngine {
   constructor(options = {}) {
     this.paths = resolveEnginePaths(options.engineDir);
+    this.lang = resolveDefaultLang(options.lang);
     this.dataDir = options.dataDir || path.join(os.homedir(), ".sts2-goofoff");
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.prefsPath = path.join(this.dataDir, "prefs.json");
@@ -249,7 +264,7 @@ export class HeadlessEngine {
       w.readyPromise
         .then(() => {
           if (!this.catalog && w.isAlive()) {
-            w.send({ cmd: "get_catalog", lang: "zh" })
+            w.send({ cmd: "get_catalog", lang: this.lang })
               .then((c) => {
                 if (c?.type === "catalog") this.catalog = c;
               })
@@ -377,7 +392,7 @@ export class HeadlessEngine {
 
     const w = await this._hardRestartWorkers();
     try {
-      const cat = await w.send({ cmd: "get_catalog", lang: "zh" });
+      const cat = await w.send({ cmd: "get_catalog", lang: this.lang });
       if (cat?.type === "catalog") this.catalog = cat;
     } catch {
       // ignore
@@ -390,7 +405,7 @@ export class HeadlessEngine {
         cmd: "replay_actions",
         json: savedRoomCp,
         actions,
-        lang: "zh",
+        lang: this.lang,
       });
       if (replayed && replayed.type === "decision" && replayed.decision) {
         state = replayed;
@@ -401,7 +416,7 @@ export class HeadlessEngine {
       }
     }
     if (!state && savedCp) {
-      const loaded = await w.send({ cmd: "load_save", json: savedCp, lang: "zh" });
+      const loaded = await w.send({ cmd: "load_save", json: savedCp, lang: this.lang });
       if (loaded && loaded.type === "decision" && loaded.decision && loaded.decision !== "game_over") {
         state = loaded;
         this.roomCheckpoint = savedCp;
@@ -499,7 +514,7 @@ export class HeadlessEngine {
     }
     if (!raw || raw.length < 20) return;
     try {
-      const state = await worker.send({ cmd: "load_save", json: raw, lang: "zh" });
+      const state = await worker.send({ cmd: "load_save", json: raw, lang: this.lang });
       if (state && state.type === "decision" && state.decision && state.decision !== "game_over") {
         const prefs = this.loadPrefs();
         this.lastState = state;
@@ -537,7 +552,7 @@ export class HeadlessEngine {
           }
           const w = await this._ensureActive();
           if (!this.catalog) {
-            const cat = await w.send({ cmd: "get_catalog", lang: "zh" });
+            const cat = await w.send({ cmd: "get_catalog", lang: this.lang });
             if (cat?.type === "catalog") this.catalog = cat;
           }
           if (!this.lastState) {
@@ -575,7 +590,7 @@ export class HeadlessEngine {
 
       if (cmd === "get_catalog") {
         const w = await this._ensureActive();
-        const cat = await w.send({ cmd: "get_catalog", lang: payload.lang || "zh" });
+        const cat = await w.send({ cmd: "get_catalog", lang: payload.lang || this.lang });
         if (cat?.type === "catalog") this.catalog = cat;
         return cat;
       }
@@ -621,7 +636,7 @@ export class HeadlessEngine {
           cmd: "replay_actions",
           json: this.roomCheckpoint,
           actions: [this.enterAction, ...this.actionLog],
-          lang: "zh",
+          lang: this.lang,
         });
         if (state?.type === "error") {
           this.actionLog.push(popped);
@@ -641,7 +656,7 @@ export class HeadlessEngine {
           cmd: "replay_actions",
           json: this.roomCheckpoint,
           actions: [this.enterAction],
-          lang: "zh",
+          lang: this.lang,
         });
         if (state?.type === "error") return state;
         this.lastState = state;
@@ -654,7 +669,7 @@ export class HeadlessEngine {
         this.actionLog = [];
         this.enterAction = null;
         const w = await this._swapFreshWorker();
-        const state = await w.send({ cmd: "load_save", json: cp, lang: "zh" });
+        const state = await w.send({ cmd: "load_save", json: cp, lang: this.lang });
         this.lastState = state;
         return this._attachMeta(state);
       }
@@ -685,7 +700,7 @@ export class HeadlessEngine {
           modifiers,
           ascension: clampedAsc,
           seed: payload.seed || undefined,
-          lang: payload.lang || "zh",
+          lang: payload.lang || this.lang,
         });
 
         this.meta = {

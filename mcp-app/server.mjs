@@ -62,6 +62,7 @@ const APP_URI = `ui://${cfg.id}/app.html`;
 const engine = new HeadlessEngine({
   dataDir: DATA_DIR,
   engineDir: CLI.engine_dir || process.env.STS2_ENGINE_DIR,
+  lang: CLI.lang,
   disguise: {
     name: cfg.name,
     panicPipeline: cfg.panicPipeline,

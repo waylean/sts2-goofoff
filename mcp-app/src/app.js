@@ -2129,7 +2129,6 @@ function startRun(character, ascension, gameMode) {
       is_custom: Boolean(S.cfg.isCustom),
       modifiers: S.cfg.isCustom ? (S.cfg.modifiers || []) : [],
       ascension: asc,
-      lang: "zh",
     },
     "trace --profile=" + chObj.id.toLowerCase() + " --mode=" + mode.toLowerCase() + " --level=a" + asc
   );

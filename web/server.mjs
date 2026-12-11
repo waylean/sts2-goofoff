@@ -34,6 +34,7 @@ const HTML_PATH = path.join(REPO_ROOT, "web/dist/index.html");
 const engine = new HeadlessEngine({
   dataDir: CLI.data_dir,
   engineDir: CLI.engine_dir,
+  lang: CLI.lang,
   disguise: { name: NAME, panicPipeline: PANIC_PIPELINE },
 });
 

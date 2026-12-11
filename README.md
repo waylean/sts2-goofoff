@@ -41,9 +41,9 @@
 ## 👀 Preview
 
 <div align="center">
-  <img src="video-assets/demo_showcase.gif" alt="sts2-goofoff All-in-One Live Demo (6 Characters A10, SVG Map, Live Pile Drawer, Esc Boss Key, Pure-Terminal TUI)" width="900" />
+  <img src="video-assets/demo_showcase_en.gif" alt="sts2-goofoff Live English Demo (6 Characters A10, SVG Map, Live TypeScript Code Overlay, Pile Drawer, Esc Boss Key, Pure-ANSI TUI)" width="900" />
   <br />
-  <sub>All-in-one live tour: <b>01</b> All 6 Characters (incl. Fool) &amp; A10 Setup → <b>02</b> SVG Topology Map Route Highlight → <b>03</b> Combat Always-On Draw Pile Order → <b>04</b> <code>Esc</code> 0.1s Green CI Log Boss Key → <b>05</b> Pure-Terminal TUI Live RNG Peek</sub>
+  <sub>Live 6-chapter tour: <b>01</b> All 6 Characters (incl. Fool) &amp; A10 → <b>02</b> SVG Map Route Highlight → <b>03</b> Live TypeScript Code Overlay → <b>04</b> Play Card + Pile Drawer → <b>05</b> <code>Esc</code> 0.1s Green CI Boss Key → <b>06</b> Pure ANSI Terminal TUI</sub>
 </div>
 
 ---

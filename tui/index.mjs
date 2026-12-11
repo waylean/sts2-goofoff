@@ -115,7 +115,7 @@ function fillVars(text, vars, ctx) {
       } else if (fmt.startsWith("energyIcons")) {
         const em = fmt.match(/energyIcons\((\d+)\)/);
         const cnt = val != null ? val : (em ? em[1] : null);
-        out += cnt != null ? `${cnt}点能量` : "能量";
+        out += IS_EN ? (cnt != null ? `${cnt} Energy` : "Energy") : (cnt != null ? `${cnt}点能量` : "能量");
       } else if (fmt.startsWith("starIcons")) {
         const sm = fmt.match(/starIcons\((\d+)\)/);
         const cnt = val != null ? val : (sm ? sm[1] : null);
@@ -200,16 +200,21 @@ const KW_CN = {
   Retain: "保留",
   Sly: "奇巧",
 };
-const KW_DESC = {
+const KW_DESC_ZH = {
   Unplayable: "不能被打出。",
   Ethereal: "回合结束时若在手牌中，则被消耗。",
   Eternal: "不能从牌组中移除或变化。",
 };
+const KW_DESC_EN = {
+  Unplayable: "Cannot be played.",
+  Ethereal: "Exhausts at the end of turn if in hand.",
+  Eternal: "Cannot be removed or transformed from your deck.",
+};
 
 function cardCost(c) {
-  if (c?.costs_x) return "X费";
-  if ((c?.keywords || []).includes("Unplayable") || (c?.cost != null && c.cost < 0)) return "不可用";
-  return c?.cost != null ? `${c.cost}费` : "";
+  if (c?.costs_x) return IS_EN ? "X" : "X费";
+  if ((c?.keywords || []).includes("Unplayable") || (c?.cost != null && c.cost < 0)) return IS_EN ? "Unplayable" : "不可用";
+  return c?.cost != null ? (IS_EN ? `${c.cost}E` : `${c.cost}费`) : "";
 }
 
 function upgStr(c) {
@@ -225,11 +230,12 @@ function fmtCard(c, tgtIdx = 0) {
   if (Array.isArray(c.damage_by_target) && c.damage_by_target.length) {
     const row = c.damage_by_target.find((r) => r.target_index === tgtIdx) || c.damage_by_target[0];
     if (row && row.damage != null) {
-      dmg = row.repeat > 1 ? ` ${A.brightRed}${row.damage}×${row.repeat}伤${A.rst}` : ` ${A.brightRed}${row.damage}伤${A.rst}`;
+      const unit = IS_EN ? " dmg" : "伤";
+      dmg = row.repeat > 1 ? ` ${A.brightRed}${row.damage}×${row.repeat}${unit}${A.rst}` : ` ${A.brightRed}${row.damage}${unit}${A.rst}`;
     }
   }
   const tags = [];
-  if (c.replay_count > 0) tags.push(`${A.brightCyan}[重放×${c.replay_count + 1}]${A.rst}`);
+  if (c.replay_count > 0) tags.push(`${A.brightCyan}[${IS_EN ? "Replay" : "重放"}×${c.replay_count + 1}]${A.rst}`);
   if (c.enchantment) tags.push(`${A.yellow}[${c.enchantment}]${A.rst}`);
   if (c.affliction) tags.push(`${A.red}[${c.affliction}]${A.rst}`);
   return `${rc}${c.name}${A.rst}${upgStr(c)} ${A.dim}(${cardCost(c)})${A.rst}${dmg}${tags.length ? " " + tags.join("") : ""}`;
@@ -239,8 +245,11 @@ function fmtCard(c, tgtIdx = 0) {
 const engine = new HeadlessEngine({
   dataDir: CLI.data_dir,
   engineDir: CLI.engine_dir,
+  lang: CLI.lang,
   disguise: { name: DISGUISE },
 });
+const IS_EN = engine.lang === "en";
+const L = (zh, en) => (IS_EN ? en : zh);
 
 const T = {
   catalog: null,
@@ -263,7 +272,7 @@ const T = {
 function formatPeekSections(sections, maxW) {
   const out = [];
   for (const sec of sections || []) {
-    const prefix = sec.source === "info" ? "附带详情" : "RNG 预测";
+    const prefix = sec.source === "info" ? L("附带详情", "Details") : L("RNG 预测", "RNG Peek");
     out.push(`${A.brightCyan}▸ ${prefix} · ${sec.label || ""}${A.rst}`);
     if (sec.kind === "relics" && sec.relics) {
       sec.relics.forEach((r, i) => {
@@ -273,12 +282,13 @@ function formatPeekSections(sections, maxW) {
         }
       });
     } else if (sec.kind === "cards" && sec.cards) {
+      const kwDesc = IS_EN ? KW_DESC_EN : KW_DESC_ZH;
       for (const c of sec.cards) {
-        const kws = (c.keywords || []).map((k) => KW_CN[k] || k).join("·");
+        const kws = (c.keywords || []).map((k) => (IS_EN ? k : KW_CN[k] || k)).join("·");
         out.push(`  ${fmtCard(c)}${kws ? ` ${A.dim}[${kws}]${A.rst}` : ""}`);
         let desc = c.description ? fillVars(c.description, c.stats) : "";
         if (!desc && c.keywords?.length) {
-          desc = c.keywords.map((k) => (KW_DESC[k] ? `${KW_CN[k] || k}：${KW_DESC[k]}` : KW_CN[k] || k)).join(" ");
+          desc = c.keywords.map((k) => (kwDesc[k] ? `${IS_EN ? k : KW_CN[k] || k}${IS_EN ? ": " : "："}${kwDesc[k]}` : (IS_EN ? k : KW_CN[k] || k))).join(" ");
         }
         if (desc) {
           for (const l of wrapText(desc, maxW - 4)) out.push(`     ${A.dim}${l}${A.rst}`);
@@ -313,11 +323,11 @@ function formatPeekSections(sections, maxW) {
 async function refreshRightPeek(rightW) {
   const st = T.st;
   if (!st || T.phase === "setup") {
-    T.peekTitle = "Catalog · 本体实时同步";
+    T.peekTitle = L("Catalog · 本体实时同步", "Catalog · Live sts2.dll Sync");
     T.peekLines = [
-      `${A.dim}角色/模式/词条 100% 反射自本机 sts2.dll${A.rst}`,
-      `${A.dim}↑/↓ 选择角色 · -/+ 调进阶 · Enter 开局${A.rst}`,
-      `${A.dim}Esc 随时秒切工作编译界面${A.rst}`,
+      `${A.dim}${L("角色/模式/词条 100% 反射自本机 sts2.dll", "Characters/Modes/Modifiers reflected from local sts2.dll")}${A.rst}`,
+      `${A.dim}${L("↑/↓ 选择角色 · -/+ 调进阶 · Enter 开局", "↑/↓ Character · -/+ Ascension · Enter Start")}${A.rst}`,
+      `${A.dim}${L("Esc 随时秒切工作编译界面", "Esc toggles passing CI build log in 0.1s")}${A.rst}`,
     ];
     return;
   }
@@ -327,17 +337,17 @@ async function refreshRightPeek(rightW) {
     const idx = Math.max(0, Math.min(T.cursor, opts.length - 1));
     const opt = opts[idx];
     const r = await engine.handleCommand({ cmd: "peek_event_option", option_index: idx });
-    T.peekTitle = `选项 #${idx + 1} · ${opt?.title || opt?.label || ""}`;
+    T.peekTitle = `${L("选项", "Option")} #${idx + 1} · ${opt?.title || opt?.label || ""}`;
     if (r?.supported && r.sections?.length) {
       T.peekLines = formatPeekSections(r.sections, rightW);
     } else {
-      T.peekLines = wrapText(stripRich(opt?.description || "该选项无随机分支"), rightW).map((l) => `${A.dim}${l}${A.rst}`);
+      T.peekLines = wrapText(stripRich(opt?.description || L("该选项无随机分支", "Deterministic option (no RNG branch)")), rightW).map((l) => `${A.dim}${l}${A.rst}`);
     }
   } else if (dec === "combat_play") {
     const hand = st.hand || [];
     const idx = Math.max(0, Math.min(T.cursor, hand.length - 1));
     const card = hand[idx];
-    T.peekTitle = card ? `手牌 #${idx + 1} · ${card.name}` : "战斗透视";
+    T.peekTitle = card ? `${L("手牌", "Card")} #${idx + 1} · ${card.name}` : L("战斗透视", "Combat Inspector");
     const lines = [];
     if (card) {
       lines.push(fmtCard(card, T.targetIdx));
@@ -352,30 +362,30 @@ async function refreshRightPeek(rightW) {
     }
     const piles = await engine.handleCommand({ cmd: "peek" });
     if (piles?.type === "peek") {
-      lines.push(`${A.brightCyan}▸ 抽牌堆顺序 (${piles.draw_count})${A.rst}`);
+      lines.push(`${A.brightCyan}▸ ${L("抽牌堆顺序", "Draw Pile Order")} (${piles.draw_count})${A.rst}`);
       const names = (piles.draw || []).slice(0, 8).map((c, i) => `${i === 0 ? A.brightYellow + "▸" + A.rst : ""}${rarityColor(c.rarity, c.type)}${c.name}${A.rst}`);
-      lines.push("  " + names.join(" "));
+      lines.push("  " + names.join(" · "));
       if (piles.next_shuffle?.length) {
-        lines.push(`${A.dim}▸ 洗牌后前 6 张:${A.rst}`);
-        lines.push("  " + piles.next_shuffle.slice(0, 6).map((c) => `${A.dim}${c.name}${A.rst}`).join(" "));
+        lines.push(`${A.dim}▸ ${L("洗牌后前 6 张:", "Next Shuffle Top 6:")}${A.rst}`);
+        lines.push("  " + piles.next_shuffle.slice(0, 6).map((c) => `${A.dim}${c.name}${A.rst}`).join(" · "));
       }
     }
     T.peekLines = lines;
   } else if (dec === "shop") {
     const relics = st.relics || [];
-    T.peekTitle = "商店遗物透视";
+    T.peekTitle = L("商店遗物透视", "Shop Relic Inspector");
     if (relics.length) {
       const idx = Math.max(0, Math.min(T.cursor, relics.length - 1));
       const r = await engine.handleCommand({ cmd: "peek_shop_relic", relic_index: idx });
-      T.peekLines = r?.supported ? formatPeekSections(r.sections, rightW) : [`${A.dim}当前商店遗物无随机效果${A.rst}`];
+      T.peekLines = r?.supported ? formatPeekSections(r.sections, rightW) : [`${A.dim}${L("当前商店遗物无随机效果", "No RNG roll on this shop relic")}${A.rst}`];
     } else {
-      T.peekLines = [`${A.dim}1-9 购买卡牌/遗物/药水 · 0 离开商店${A.rst}`];
+      T.peekLines = [`${A.dim}${L("1-9 购买卡牌/遗物/药水 · 0 离开商店", "1-9 Buy card/relic/potion · 0 Leave shop")}${A.rst}`];
     }
   } else {
-    T.peekTitle = "实时状态";
+    T.peekTitle = L("实时状态", "Live Inspector");
     T.peekLines = [
-      `${A.dim}u 逐张撤回 · r 重打本场 · b 退回地图${A.rst}`,
-      `${A.dim}p 查看抽牌/洗牌堆 · Esc 老板键${A.rst}`,
+      `${A.dim}${L("u 逐张撤回 · r 重打本场 · b 退回地图", "u Undo card · r Restart room · b Back to map")}${A.rst}`,
+      `${A.dim}${L("p 查看抽牌/洗牌堆 · Esc 老板键", "p Pile order · Esc Boss key")}${A.rst}`,
     ];
   }
 }
@@ -404,7 +414,7 @@ function buildLeftLines(leftW) {
       { id: "Defect", title: "故障机器人" },
       { id: "Fool", title: "愚者" },
     ];
-    out.push(`${A.bold}选择角色 (本体动态提取 · ${chars.length} 位)${A.rst}`);
+    out.push(`${A.bold}${L(`选择角色 (本体动态提取 · ${chars.length} 位)`, `Select Character (${chars.length} live from sts2.dll)`)}${A.rst}`);
     out.push("");
     chars.forEach((c, i) => {
       const sel = i === T.charIdx;
@@ -412,8 +422,8 @@ function buildLeftLines(leftW) {
       out.push(`${mark} ${A.dim}[${i + 1}]${A.rst} ${sel ? A.bold + A.brightWhite : ""}${c.title || c.id}${A.rst} ${A.dim}(${c.id} · HP ${c.starting_hp ?? "?"})${A.rst}`);
     });
     out.push("");
-    out.push(`模式: ${A.brightCyan}${T.cfg.gameMode}${A.rst}   进阶: ${A.brightYellow}A${T.cfg.ascension}${A.rst} ${A.dim}(按 -/+ 调节)${A.rst}`);
-    out.push(`${A.brightGreen}按 Enter 或 1-${chars.length} 立即开局${A.rst}`);
+    out.push(`${L("模式", "Mode")}: ${A.brightCyan}${T.cfg.gameMode}${A.rst}   ${L("进阶", "Ascension")}: ${A.brightYellow}A${T.cfg.ascension}${A.rst} ${A.dim}(${L("按 -/+ 调节", "-/+ to adjust")})${A.rst}`);
+    out.push(`${A.brightGreen}${L(`按 Enter 或 1-${chars.length} 立即开局`, `Press Enter or 1-${chars.length} to launch`)}${A.rst}`);
     return out;
   }
 
@@ -423,18 +433,18 @@ function buildLeftLines(leftW) {
   out.push(
     `${A.bold}${p.character || T.cfg.character}${A.rst} ${A.dim}Act${ctx.act ?? 1}·F${ctx.floor ?? 0}·A${ctx.ascension ?? T.cfg.ascension}${A.rst}  ` +
       `${A.brightRed}HP ${p.hp ?? "?"}/${p.max_hp ?? "?"}${A.rst}  ${A.brightYellow}$${p.gold ?? 0}${A.rst}` +
-      (p.block ? `  ${A.brightCyan}挡${p.block}${A.rst}` : "") +
-      (p.energy != null ? `  ${A.brightGreen}能 ${p.energy}/${p.max_energy}${A.rst}` : "")
+      (p.block ? `  ${A.brightCyan}${L("挡", "Blk ")}${p.block}${A.rst}` : "") +
+      (p.energy != null ? `  ${A.brightGreen}${L("能 ", "E ")}${p.energy}/${p.max_energy}${A.rst}` : "")
   );
   if (p.relics?.length) {
     out.push(
-      `${A.dim}遗物:${A.rst} ` +
+      `${A.dim}${L("遗物:", "Relics:")}${A.rst} ` +
         p.relics.map((r) => `${A.yellow}${r.name}${r.show_counter ? `[${r.counter}]` : ""}${A.rst}`).join(" · ")
     );
   }
   if (p.potions?.length) {
     out.push(
-      `${A.dim}药水:${A.rst} ` +
+      `${A.dim}${L("药水:", "Potions:")}${A.rst} ` +
         p.potions.map((pt, i) => `${A.brightMagenta}[P${i + 1}]${pt.name}${A.rst}`).join(" · ")
     );
   }
@@ -442,7 +452,7 @@ function buildLeftLines(leftW) {
 
   const dec = st.decision;
   if (dec === "event_choice") {
-    out.push(`${A.bold}${A.brightYellow}${st.event_name || "事件"}${A.rst}`);
+    out.push(`${A.bold}${A.brightYellow}${st.event_name || L("事件", "Event")}${A.rst}`);
     if (st.event_description) {
       for (const l of wrapText(stripRich(st.event_description), leftW - 2).slice(0, 3)) {
         out.push(`${A.dim}${l}${A.rst}`);
@@ -459,25 +469,27 @@ function buildLeftLines(leftW) {
       }
     });
   } else if (dec === "map_select") {
-    out.push(`${A.bold}地图路线选择${A.rst} ${A.dim}(绿色/亮青色[+]为火堆休息处)${A.rst}`);
+    out.push(`${A.bold}${L("地图路线选择", "Map Route")}${A.rst} ${A.dim}(${L("亮青色[+]为休息处", "cyan [+] = Rest Site")})${A.rst}`);
     out.push("");
-    const NODE_CN = { Monster: "战斗", Elite: "精英", RestSite: "休息[+]", Shop: "商店", Treasure: "宝箱", Event: "事件", Boss: "Boss" };
+    const NODE_LBL = IS_EN
+      ? { Monster: "Monster", Elite: "Elite", RestSite: "Rest [+]", Shop: "Shop", Treasure: "Treasure", Event: "Event", Boss: "Boss" }
+      : { Monster: "战斗", Elite: "精英", RestSite: "休息[+]", Shop: "商店", Treasure: "宝箱", Event: "事件", Boss: "Boss" };
     (st.next_nodes || []).forEach((n, i) => {
       const sel = i === T.cursor;
       const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
       const nc = n.type === "RestSite" ? A.brightCyan : n.type === "Elite" || n.type === "Boss" ? A.brightRed : n.type === "Shop" ? A.brightGreen : A.white;
-      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${nc}${NODE_CN[n.type] || n.type}${A.rst} ${A.dim}(F${n.row + 1}, col ${n.col})${A.rst}`);
+      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${nc}${NODE_LBL[n.type] || n.type}${A.rst} ${A.dim}(F${n.row + 1}, col ${n.col})${A.rst}`);
     });
   } else if (dec === "combat_play") {
-    out.push(`${A.bold}敌人${A.rst} ${A.dim}(按 t 切换目标)${A.rst}`);
+    out.push(`${A.bold}${L("敌人", "Enemies")}${A.rst} ${A.dim}(${L("按 t 切换目标", "t to cycle target")})${A.rst}`);
     (st.enemies || []).forEach((e, i) => {
       if (e.hp <= 0) return;
       const tgt = i === T.targetIdx ? `${A.brightRed}◎${A.rst}` : " ";
-      const intent = (e.intents || []).map((it) => (it.damage != null ? `攻${it.damage}${it.hits > 1 ? "×" + it.hits : ""}` : it.type)).join("+");
+      const intent = (e.intents || []).map((it) => (it.damage != null ? `${L("攻", "ATK ")}${it.damage}${it.hits > 1 ? "×" + it.hits : ""}` : it.type)).join("+");
       let hpCol = A.brightRed;
       let killTag = "";
-      if (e.poison_lethal) { hpCol = A.brightGreen; killTag = ` ${A.brightGreen}[毒杀]${A.rst}`; }
-      else if (e.doom_lethal) { hpCol = A.brightMagenta; killTag = ` ${A.brightMagenta}[灾厄杀]${A.rst}`; }
+      if (e.poison_lethal) { hpCol = A.brightGreen; killTag = ` ${A.brightGreen}[${L("毒杀", "POISON LETHAL")}]${A.rst}`; }
+      else if (e.doom_lethal) { hpCol = A.brightMagenta; killTag = ` ${A.brightMagenta}[${L("灾厄杀", "DOOM LETHAL")}]${A.rst}`; }
       else {
         const maxD = (st.hand || []).reduce((acc, c) => {
           if (c.can_play === false) return acc;
@@ -486,12 +498,12 @@ function buildLeftLines(leftW) {
           const d = (row.total_damage != null ? row.total_damage : row.damage * (row.repeat || 1)) * ((c.replay_count || 0) + 1);
           return acc + d;
         }, 0);
-        if (maxD >= e.hp + (e.block || 0)) { hpCol = A.brightYellow; killTag = ` ${A.brightYellow}[可斩杀]${A.rst}`; }
+        if (maxD >= e.hp + (e.block || 0)) { hpCol = A.brightYellow; killTag = ` ${A.brightYellow}[${L("可斩杀", "LETHAL")}]${A.rst}`; }
       }
-      out.push(` ${tgt} ${A.brightWhite}${e.name}${A.rst} ${hpCol}${e.hp}/${e.max_hp}${A.rst}${e.block ? ` ${A.cyan}挡${e.block}${A.rst}` : ""}${killTag} ${A.yellow}[${intent}]${A.rst}`);
+      out.push(` ${tgt} ${A.brightWhite}${e.name}${A.rst} ${hpCol}${e.hp}/${e.max_hp}${A.rst}${e.block ? ` ${A.cyan}${L("挡", "Blk ")}${e.block}${A.rst}` : ""}${killTag} ${A.yellow}[${intent}]${A.rst}`);
     });
     out.push("");
-    out.push(`${A.bold}手牌${A.rst} ${A.dim}(1-9 出牌 · e 结束回合 · u 撤回 · r 重打 · b 回图)${A.rst}`);
+    out.push(`${A.bold}${L("手牌", "Hand")}${A.rst} ${A.dim}(${L("1-9 出牌 · e 结束回合 · u 撤回 · r 重打 · b 回图", "1-9 Play · e End Turn · u Undo · r Retry · b Map")})${A.rst}`);
     (st.hand || []).forEach((c, i) => {
       const sel = i === T.cursor;
       const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
@@ -501,26 +513,26 @@ function buildLeftLines(leftW) {
     if (Array.isArray(st.rewards_collected) && st.rewards_collected.length) {
       const loot = st.rewards_collected.map((rw) => {
         if (rw.kind === "gold") return `+${rw.amount}g`;
-        if (rw.kind === "relic") return `遗物「${rw.name}」`;
-        if (rw.kind === "potion") return `药水「${rw.name}」`;
-        if (rw.kind === "special_card") return `${rw.returned ? "取回被偷走的牌" : "特殊牌"}「${rw.name}」`;
+        if (rw.kind === "relic") return L(`遗物「${rw.name}」`, `Relic: ${rw.name}`);
+        if (rw.kind === "potion") return L(`药水「${rw.name}」`, `Potion: ${rw.name}`);
+        if (rw.kind === "special_card") return L(`${rw.returned ? "取回被偷走的牌" : "特殊牌"}「${rw.name}」`, `${rw.returned ? "Returned" : "Special"}: ${rw.name}`);
         return "";
       }).filter(Boolean).join(" · ");
-      if (loot) out.push(`${A.brightGreen}战利品: ${loot}${A.rst}`);
+      if (loot) out.push(`${A.brightGreen}${L("战利品", "Loot")}: ${loot}${A.rst}`);
     }
-    out.push(`${A.bold}卡牌奖励 (1-3 选牌 · 0 跳过)${A.rst}`);
+    out.push(`${A.bold}${L("卡牌奖励 (1-3 选牌 · 0 跳过)", "Card Reward (1-3 Pick · 0 Skip)")}${A.rst}`);
     (st.cards || []).forEach((c, i) => {
       const sel = i === T.cursor;
       out.push(`${sel ? A.brightYellow + "▸" + A.rst : " "} [${i + 1}] ${fmtCard(c)}`);
     });
   } else if (dec === "crystal_sphere") {
-    out.push(`${A.bold}${A.brightCyan}水晶球占卜${A.rst} 剩余 ${st.divination_count ?? 0} 次 · 工具: ${st.tool === "small" ? "小 1×1" : "大 3×3"}`);
+    out.push(`${A.bold}${A.brightCyan}${L("水晶球占卜", "Crystal Sphere")}${A.rst} ${L("剩余", "Left")} ${st.divination_count ?? 0} · ${L("工具", "Tool")}: ${st.tool === "small" ? "1×1" : "3×3"}`);
     const G = { hidden: "■", empty: "·", relic: "R", potion: "P", card: "C", gold: "$", curse: "!", item: "?" };
     (st.rows || []).forEach((row, y) => {
       out.push(` ${String(y).padStart(2, " ")} ` + row.map((c) => G[c.kind] || "·").join(" "));
     });
   } else {
-    out.push(`${A.bold}当前阶段: ${dec}${A.rst}`);
+    out.push(`${A.bold}${L("当前阶段", "Stage")}: ${dec}${A.rst}`);
     const list = st.options || st.cards || [];
     list.forEach((x, i) => {
       out.push(`  [${i + 1}] ${x.title || x.name || x.label || JSON.stringify(x).slice(0, 40)}`);
@@ -559,7 +571,10 @@ function renderScreen() {
 
   const footer =
     `${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n` +
-    `${A.dim}[↑/↓] 悬停透视  [1-9/Enter] 执行  [e] 结束回合  [t] 目标  [u] 撤回  [r] 重打  [b] 回图  [n] 新局  [Esc] 老板键  [q] 退出${A.rst}`;
+    `${A.dim}${L(
+      "[↑/↓] 悬停透视  [1-9/Enter] 执行  [e] 结束回合  [t] 目标  [u] 撤回  [r] 重打  [b] 回图  [n] 新局  [Esc] 老板键  [q] 退出",
+      "[↑/↓] Peek  [1-9/Enter] Play  [e] End Turn  [t] Target  [u] Undo  [r] Retry  [b] Map  [n] New  [Esc] Boss Key  [q] Quit"
+    )}${A.rst}`;
 
   return `${A.cls}${hdr}\n${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n${rows.join("\n")}\n${footer}\n`;
 }
@@ -584,7 +599,7 @@ async function doNumber(idx) {
       character: T.cfg.character,
       ascension: T.cfg.ascension,
       seed: CLI.seed || undefined,
-      lang: "zh",
+      lang: CLI.lang || engine.lang,
     });
     T.phase = "play";
     T.cursor = 0;
@@ -629,7 +644,7 @@ async function main() {
       character: T.cfg.character,
       ascension: T.cfg.ascension,
       seed: CLI.seed || "S028",
-      lang: "zh",
+      lang: CLI.lang || engine.lang,
     });
     T.phase = "play";
     T.cursor = CLI.cursor != null ? Number(CLI.cursor) : 2;

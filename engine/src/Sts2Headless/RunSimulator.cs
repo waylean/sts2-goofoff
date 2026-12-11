@@ -3927,7 +3927,7 @@ public class RunSimulator
 
         // Extra wait for rest-site SMITH/COOK: the background ChooseLocalOption task
         // needs time to complete the upgrade/removal after card selection resolves.
-        if (_runState?.CurrentRoom is RestSiteRoom)
+        if (_runState?.CurrentRoom is RestSiteRoom restRoomAfterSel)
         {
             Thread.Sleep(200);
             _syncCtx.Pump();
@@ -3935,6 +3935,9 @@ public class RunSimulator
             DrainCustomPotionRewards();
             if (!HasAnyPendingPrompt && _pendingCardReward == null && _pendingPotionRewards.Count == 0)
             {
+                // MiniatureTent keeps remaining rest-site options enabled so the player can pick another!
+                if (restRoomAfterSel.Options != null && restRoomAfterSel.Options.Any(o => o.IsEnabled))
+                    return RestSiteState(restRoomAfterSel);
                 Log("Card selection in rest site complete, forcing to map");
                 ForceToMap();
                 return MapSelectState();
@@ -4132,6 +4135,9 @@ public class RunSimulator
                 // Re-check in case DreamCatcher or another HealRestSiteOption reward yielded during wait
                 if (!HasAnyPendingPrompt && _pendingCardReward == null && _pendingPotionRewards.Count == 0)
                 {
+                    // MiniatureTent leaves remaining rest-site options enabled for another pick!
+                    if (restSiteRoom.Options != null && restSiteRoom.Options.Any(o => o.IsEnabled))
+                        return RestSiteState(restSiteRoom);
                     ForceToMap();
                     return MapSelectState();
                 }
@@ -4184,6 +4190,10 @@ public class RunSimulator
         if (_runState?.CurrentRoom is MerchantRoom)
         {
             try { RunManager.Instance.MerchantSynchronizer.OnMerchantExited(); } catch { }
+        }
+        else if (_runState?.CurrentRoom is RestSiteRoom)
+        {
+            try { RunManager.Instance.RestSiteSynchronizer.BeforeLocalRestSiteExited(); } catch { }
         }
         else if (IsInFakeMerchantEvent(out var fm) && fm != null)
         {
@@ -4677,12 +4687,29 @@ public class RunSimulator
             }
             else
             {
-                choices = (currentPoint.Children ?? Enumerable.Empty<MapPoint>())
+                var directChildren = new HashSet<MapCoord>(
+                    (currentPoint.Children ?? Enumerable.Empty<MapPoint>()).Select(c => c.coord));
+                List<MapPoint> travelable;
+                try
+                {
+                    travelable = MapTravel.GetTravelablePointsFrom(_runState, currentPoint)?.ToList()
+                        ?? new List<MapPoint>();
+                }
+                catch
+                {
+                    travelable = new List<MapPoint>();
+                }
+                if (travelable.Count == 0)
+                    travelable = (currentPoint.Children ?? Enumerable.Empty<MapPoint>()).ToList();
+
+                choices = travelable
+                    .OrderBy(p => p.coord.col)
                     .Select(child => new Dictionary<string, object?>
                     {
                         ["col"] = (int)child.coord.col,
                         ["row"] = (int)child.coord.row,
                         ["type"] = child.PointType.ToString(),
+                        ["is_free_travel"] = !directChildren.Contains(child.coord),
                     })
                     .ToList();
             }
@@ -4718,12 +4745,27 @@ public class RunSimulator
         var treasureLootNow = _lastTreasureLoot;
         _lastTreasureLoot = null;
 
+        bool freeTravel = false;
+        int? freeTravelCharges = null;
+        try
+        {
+            freeTravel = MegaCrit.Sts2.Core.Hooks.Hook.ShouldAllowFreeTravel(_runState);
+            if (freeTravel)
+            {
+                var boots = _runState.Players[0]?.Relics?.OfType<WingedBoots>().FirstOrDefault(b => !b.IsUsedUp);
+                if (boots != null) freeTravelCharges = boots.DisplayAmount;
+            }
+        }
+        catch { }
+
         return new Dictionary<string, object?>
         {
             ["type"] = "decision",
             ["decision"] = "map_select",
             ["context"] = RunContext(),
             ["choices"] = choices,
+            ["free_travel"] = freeTravel,
+            ["free_travel_charges"] = freeTravelCharges,
             ["treasure_loot"] = treasureLootNow,
             ["player"] = PlayerSummary(_runState!.Players[0]),
             ["act"] = _runState.CurrentActIndex + 1,
@@ -5618,15 +5660,7 @@ public class RunSimulator
                     var d = _loc.Bilingual(locDesc.LocTable, locDesc.LocEntryKey);
                     if (!string.IsNullOrEmpty(d) && d != locDesc.LocEntryKey) desc = d;
                     if (locDesc.Variables != null)
-                    {
-                        foreach (var kv in locDesc.Variables)
-                        {
-                            if (kv.Value is MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar dv)
-                                vars[kv.Key] = (int)dv.BaseValue;
-                            else if (kv.Value != null)
-                                vars[kv.Key] = kv.Value.ToString();
-                        }
-                    }
+                        MergeLocVars(vars, locDesc.Variables);
                 }
             }
             catch { }
@@ -5650,6 +5684,7 @@ public class RunSimulator
             ["decision"] = "rest_site",
             ["context"] = RunContext(),
             ["options"] = optionList,
+            ["can_leave"] = true,
             ["player"] = PlayerSummary(player),
         };
     }

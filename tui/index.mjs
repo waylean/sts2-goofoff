@@ -518,11 +518,13 @@ function buildLeftLines(leftW) {
     const NODE_LBL = IS_EN
       ? { Monster: "Monster", Elite: "Elite", RestSite: "Rest [+]", Shop: "Shop", Treasure: "Treasure", Event: "Event", Boss: "Boss" }
       : { Monster: "战斗", Elite: "精英", RestSite: "休息[+]", Shop: "商店", Treasure: "宝箱", Event: "事件", Boss: "Boss" };
-    (st.next_nodes || []).forEach((n, i) => {
+    const mapChoices = st.choices || st.next_nodes || [];
+    mapChoices.forEach((n, i) => {
       const sel = i === T.cursor;
       const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
       const nc = n.type === "RestSite" ? A.brightCyan : n.type === "Elite" || n.type === "Boss" ? A.brightRed : n.type === "Shop" ? A.brightGreen : A.white;
-      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${nc}${NODE_LBL[n.type] || n.type}${A.rst} ${A.dim}(F${n.row + 1}, col ${n.col})${A.rst}`);
+      const flyTag = n.is_free_travel ? ` ${A.brightCyan}[${L("飞靴", "Fly")}]${A.rst}` : "";
+      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${nc}${NODE_LBL[n.type] || n.type}${A.rst}${flyTag} ${A.dim}(F${n.row}, col ${n.col})${A.rst}`);
     });
   } else if (dec === "combat_play") {
     out.push(`${A.bold}${L("敌人", "Enemies")}${A.rst} ${A.dim}(${L("按 t 切换目标", "t to cycle target")})${A.rst}`);
@@ -655,7 +657,7 @@ async function doNumber(idx) {
     T.st = await engine.handleCommand({ cmd: "action", action: "choose_option", args: { index: idx, option_index: idx } });
     T.cursor = 0;
   } else if (dec === "map_select") {
-    const n = (T.st.next_nodes || [])[idx];
+    const n = (T.st.choices || T.st.next_nodes || [])[idx];
     if (n) {
       T.st = await engine.handleCommand({ cmd: "action", action: "select_map_node", args: { col: n.col, row: n.row } });
       T.cursor = 0;

@@ -1797,7 +1797,10 @@ function renderOptions(st, kind) {
     } else if (isMap) {
       const nKey = o.col + "," + o.row;
       const glyph = NODE_CHAR[o.type] || "?";
-      nameHtml = "<span>[" + glyph + "] " + esc(NODE_NAME[o.type] || o.type) + "</span>";
+      const flyBadge = o.is_free_travel
+        ? ' <span class="c">[' + (st.free_travel_charges != null ? "飞靴" : "飞行") + "]</span>"
+        : "";
+      nameHtml = "<span>[" + glyph + "] " + esc(NODE_NAME[o.type] || o.type) + "</span>" + flyBadge;
       const preview = S.lastMapCtrl?.summaryOf ? S.lastMapCtrl.summaryOf(nKey) : "";
       desc = esc("F" + String(o.row).padStart(2, "0") + " · c" + o.col + (preview ? "  ·  " + preview : ""));
     } else if (isCardList || o.rarity) {
@@ -1903,6 +1906,16 @@ function renderOptions(st, kind) {
     conf.dataset.g = String(group);
     conf.onclick = () => submitSelect();
     $("log").appendChild(conf);
+  }
+
+  if (st.decision === "rest_site") {
+    const lv = document.createElement("div");
+    lv.className = "ln optline";
+    lv.innerHTML = '<span class="ts">' + now() + "</span>" +
+      '<span class="tag t-' + kind + '">[' + kind + "]</span>" +
+      '<span class="body"><span class="k">0.</span><span class="dim">离开休息处 / leave</span></span>';
+    lv.onclick = () => choose(-1);
+    $("log").appendChild(lv);
   }
 
   const allowSkip =
@@ -2365,7 +2378,14 @@ async function choose(i) {
   }
 
   if (d === "event_choice" || d === "rest_site") {
-    if (i < 0) return;
+    if (i < 0) {
+      if (d === "rest_site") {
+        userLine("leave");
+        const r = await api({ cmd: "action", action: "leave_room" });
+        await apply(r);
+      }
+      return;
+    }
     const o = items[i];
     if (!o) return;
     if (o.is_locked || o.is_enabled === false) {
@@ -2523,7 +2543,7 @@ function buildMapGraph(map, selectable) {
   const cur = map.current_coord;
   const curKey = cur ? cur.col + "," + cur.row : null;
   const selMap = new Map();
-  (selectable || []).forEach((c, idx) => selMap.set(c.col + "," + c.row, { choice: c, optIdx: idx }));
+  (selectable || []).forEach((c, idx) => selMap.set(c.col + "," + c.row, { choice: c, optIdx: idx, isFreeTravel: Boolean(c.is_free_travel) }));
 
   const reachable = new Set();
   const seeds = [];
@@ -2699,6 +2719,22 @@ function drawMap(map, selectable, initialMode) {
       svgParts.push('<path class="medge ' + cls + '" data-edge="' + e.id + '" d="' + dAttr + '"/>');
     });
 
+    if (g.curKey && g.nodes.has(g.curKey)) {
+      const fromN = g.nodes.get(g.curKey);
+      if (fromN.row >= lo && fromN.row <= hi) {
+        g.selMap.forEach((info, k) => {
+          if (!info.isFreeTravel) return;
+          const toN = g.nodes.get(k);
+          if (!toN || toN.row < lo || toN.row > hi) return;
+          const x1 = cx(fromN.col), y1 = cy(fromN.row) - CHIP_H / 2;
+          const x2 = cx(toN.col), y2 = cy(toN.row) + CHIP_H / 2;
+          const midY = (y1 + y2) / 2;
+          svgParts.push('<path class="medge e-fly" data-edge="' + g.curKey + "->" + k + '" d="M' +
+            x1 + "," + y1 + " C" + x1 + "," + midY + " " + x2 + "," + midY + " " + x2 + "," + y2 + '"/>');
+        });
+      }
+    }
+
     g.nodes.forEach((n, k) => {
       if (n.row < lo || n.row > hi) return;
       const isBoss1 = k === g.bossKey;
@@ -2717,9 +2753,11 @@ function drawMap(map, selectable, initialMode) {
       const bossTag = isBoss2 ? "[B2] " : (hasDoubleBoss ? "[B1] " : "[B] ");
       const chipW = isBoss ? Math.max(96, Math.min(182, curBossName.length * 11 + (isSel ? 60 : 46))) : (isSel ? 36 : CHIP_W);
 
-      let fill = st.bg, stroke = st.bd, strokeW = (n.type === "RestSite" || n.type === "Rest" || n.type === "Elite") ? 1.35 : 1.1, txtColor = st.fg;
+      let fill = st.bg, stroke = st.bd, strokeW = (n.type === "RestSite" || n.type === "Rest" || n.type === "Elite") ? 1.35 : 1.1, txtColor = st.fg, dashAttr = "";
       if (isCur) {
         fill = light ? "#ffedd5" : "#281712"; stroke = "#d97757"; strokeW = 1.8; txtColor = light ? "#c2410c" : "#f4ad90";
+      } else if (isSel && selInfo.isFreeTravel) {
+        fill = light ? "#e0f2fe" : "#11222c"; stroke = light ? "#0284c7" : "#5ec2e6"; strokeW = 1.5; txtColor = light ? "#0369a1" : "#8be0ff"; dashAttr = ' stroke-dasharray="3,2"';
       } else if (isSel) {
         fill = light ? "#fef9c3" : "#231e12"; stroke = light ? "#ca8a04" : "#e8be6d"; strokeW = 1.6; txtColor = light ? "#854d0e" : "#ffe28a";
       } else if (n.visited) {
@@ -2733,7 +2771,7 @@ function drawMap(map, selectable, initialMode) {
 
       svgParts.push('<g class="' + cls + '" data-node="' + k + '"' + optAttr + ">");
       svgParts.push('<rect class="chip" x="' + (x - chipW / 2) + '" y="' + (y - CHIP_H / 2) +
-        '" width="' + chipW + '" height="' + CHIP_H + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"/>');
+        '" width="' + chipW + '" height="' + CHIP_H + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + strokeW + '"' + dashAttr + "/>");
 
       if (isBoss) {
         const prefix = isSel ? '<tspan class="optk">' + (selInfo.optIdx + 1) + ':</tspan>' : "";
@@ -2750,15 +2788,19 @@ function drawMap(map, selectable, initialMode) {
 
     svgParts.push("</svg>");
 
+    const hasFly = Array.from(g.selMap.values()).some((x) => x.isFreeTravel);
+    const flyHdr = S.st?.free_travel
+      ? ' · <span class="c">' + (S.st.free_travel_charges != null ? "飞靴 剩" + S.st.free_travel_charges + "次" : "自由飞行") + "</span>"
+      : "";
     const defaultInspect = g.selMap.size
-      ? "悬停节点追踪路径 · 点击亮黄节点或按 1–" + g.selMap.size + " 进入"
+      ? "悬停节点追踪路径 · 点击亮黄" + (hasFly ? "/虚线青(飞靴)" : "") + "节点或按 1–" + g.selMap.size + " 进入"
       : "悬停任意节点追踪上下游连接与路线统计";
 
     box.innerHTML =
       '<div class="map-hdr">' +
         '<div><span class="title">act ' + act + (actName ? " · " + esc(actName) : "") + "</span>" +
           " · F" + String(lo).padStart(2, "0") + "–F" + String(hi).padStart(2, "0") +
-          ' · <span class="boss-tag">boss: ' + esc(bossName) + (secondBossName ? " → " + esc(secondBossName) : "") + "</span></div>" +
+          ' · <span class="boss-tag">boss: ' + esc(bossName) + (secondBossName ? " → " + esc(secondBossName) : "") + "</span>" + flyHdr + "</div>" +
         '<div class="map-controls">' +
           '<button class="map-btn' + (mode === "full" ? " on" : "") + '" data-m="full">全图</button>' +
           '<button class="map-btn' + (mode === "local" ? " on" : "") + '" data-m="local">局部</button>' +
@@ -2808,7 +2850,7 @@ function drawMap(map, selectable, initialMode) {
       const selInfo = g.selMap.get(k);
       const summary = isBoss2 ? "最终关底" : isBoss1 ? (hasDoubleBoss ? "双Boss首战 · 下一战 " + (secondBossName || "Boss 2") : "最终关底") : g.routeSummary(k);
       const statusTxt = g.curKey === k ? " · 当前"
-        : selInfo ? " · 可进入(" + (selInfo.optIdx + 1) + ")"
+        : selInfo ? (selInfo.isFreeTravel ? " · 飞靴直达(" + (selInfo.optIdx + 1) + ")" : " · 可进入(" + (selInfo.optIdx + 1) + ")")
         : n.visited ? " · 已经过"
         : g.reachable.has(k) ? " · 可达"
         : " · 不可达";
@@ -3303,7 +3345,7 @@ function runCommand(text) {
   if (m) {
     const n = Number(m[1]);
     if (n === 0 && S.phase === "setup") { cancelCharSelect(); return; }
-    if (n === 0 && S.st?.decision === "shop") { choose(-1); return; }
+    if (n === 0 && (S.st?.decision === "shop" || S.st?.decision === "rest_site")) { choose(-1); return; }
     const i = n - 1;
     if (i < 0) return;
     if (S.phase === "setup") choose(i);

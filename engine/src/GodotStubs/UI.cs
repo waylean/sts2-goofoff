@@ -380,6 +380,7 @@ public class FileAccess : GodotObject, IDisposable
     public static Error GetOpenError() => Error.Ok;
     public static ulong GetModifiedTime(string file) => 0;
     public static long GetSize(string path) => 0;
+    public static byte[] GetFileAsBytes(string path) => Array.Empty<byte>();
     public string GetAsText(bool skipCr = false) => "";
     public byte[] GetBuffer(long length) => Array.Empty<byte>();
     public Error GetError() => Error.Ok;
@@ -402,6 +403,8 @@ public class DirAccess : GodotObject, IDisposable
     public static Error MakeDirRecursiveAbsolute(string path) { try { Directory.CreateDirectory(path); return Error.Ok; } catch { return Error.Failed; } }
     public static Error RemoveAbsolute(string path) => Error.Ok;
     public static Error RenameAbsolute(string from, string to) => Error.Ok;
+    public static Error CopyAbsolute(string from, string to, int chmodFlags = -1) => Error.Ok;
+    public bool FileExists(string path) => File.Exists(Path.Combine(_path, path));
     public static string[] GetFilesAt(string path) { try { return Directory.GetFiles(path).Select(Path.GetFileName).ToArray()!; } catch { return Array.Empty<string>(); } }
     public static string[] GetDirectoriesAt(string path) { try { return Directory.GetDirectories(path).Select(Path.GetFileName).ToArray()!; } catch { return Array.Empty<string>(); } }
     public Error MakeDirRecursive(string path) { try { Directory.CreateDirectory(Path.Combine(_path, path)); return Error.Ok; } catch { return Error.Failed; } }

@@ -189,6 +189,7 @@ public static class OS
     public static string GetUserDataDir() => ".";
     public static string[] GetCmdlineArgs() => Array.Empty<string>();
     public static Godot.Collections.Dictionary GetMemoryInfo() => new();
+    public static Error ShellShowInFileManager(string fileOrDirPath, bool openFolder = true) => Error.Ok;
 }
 
 public static class ProjectSettings
@@ -196,12 +197,14 @@ public static class ProjectSettings
     public static string GlobalizePath(string path) => path;
     public static Variant GetSetting(string name, Variant @default = default) => @default;
     public static bool LoadResourcePack(string path) => false;
+    public static bool LoadResourcePack(string pack, bool replaceFiles = true, int offset = 0) => false;
 }
 
 public static class ResourceLoader
 {
     public enum CacheMode { Reuse, Replace, Ignore }
     public static T? Load<T>(string path, string? typeHint = null, CacheMode cacheMode = CacheMode.Reuse) where T : class => null;
+    public static Resource? Load(string path, string? typeHint = null, CacheMode cacheMode = CacheMode.Reuse) => null;
     public static bool Exists(string path) => false;
     public static bool Exists(string path, string typeHint) => false;
     public static void AddResourceFormatLoader(ResourceFormatLoader formatLoader, bool atFront = false) { }

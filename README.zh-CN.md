@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Slay%20the%20Spire%202-v0.114.0%20EA-f97316?style=flat-square" alt="STS2 Version" />
+  <img src="https://img.shields.io/badge/Slay%20the%20Spire%202-v0.115.0%20EA-f97316?style=flat-square" alt="STS2 Version" />
   <img src="https://img.shields.io/badge/LLM%20Tokens-0%20Zero-22c55e?style=flat-square" alt="0 LLM Tokens" />
   <img src="https://img.shields.io/badge/Assets-0%20Copyrighted%20Files-38bdf8?style=flat-square" alt="Pure Converter" />
   <img src="https://img.shields.io/badge/Parity%20Audit-62%2F62%20Events%20%7C%2085%2F85%20Combats-14b8a6?style=flat-square" alt="100% Parity Audit" />
@@ -104,7 +104,7 @@
 ## 🚀 三步极速上手
 
 ### 环境要求
-- 本机已通过 Steam 安装正版 **《杀戮尖塔 2》（Slay the Spire 2）**（实测兼容 `v0.114.0 Early Access`）
+- 本机已通过 Steam 安装正版 **《杀戮尖塔 2》（Slay the Spire 2）**（实测兼容 `v0.115.0 Early Access`）
 - **.NET 9 SDK**（`dotnet`）
 - **Node.js 20+**
 

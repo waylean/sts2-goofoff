@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Slay%20the%20Spire%202-v0.114.0%20EA-f97316?style=flat-square" alt="STS2 Version" />
+  <img src="https://img.shields.io/badge/Slay%20the%20Spire%202-v0.115.0%20EA-f97316?style=flat-square" alt="STS2 Version" />
   <img src="https://img.shields.io/badge/LLM%20Tokens-0%20Zero-22c55e?style=flat-square" alt="0 LLM Tokens" />
   <img src="https://img.shields.io/badge/Assets-0%20Copyrighted%20Files-38bdf8?style=flat-square" alt="Pure Converter" />
   <img src="https://img.shields.io/badge/Parity%20Audit-62%2F62%20Events%20%7C%2085%2F85%20Combats-14b8a6?style=flat-square" alt="100% Parity Audit" />
@@ -100,7 +100,7 @@
 ## 🚀 Quick Start
 
 ### Requirements
-- A legally purchased Steam copy of **Slay the Spire 2** installed locally (tested on `v0.114.0 Early Access`)
+- A legally purchased Steam copy of **Slay the Spire 2** installed locally (tested on `v0.115.0 Early Access`)
 - **.NET 9 SDK** (`dotnet`)
 - **Node.js 20+**
 

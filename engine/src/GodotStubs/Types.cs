@@ -52,6 +52,12 @@ public struct Variant
 
     public T As<T>() => (T)_value!;
     public object? Obj => _value;
+    public string AsString() => _value?.ToString() ?? "";
+    public bool AsBool() => _value is bool b && b;
+    public int AsInt32() => _value is int i ? i : (_value is long l ? (int)l : 0);
+    public long AsInt64() => _value is long l ? l : (_value is int i ? i : 0L);
+    public float AsSingle() => _value is float f ? f : (_value is double d ? (float)d : 0f);
+    public double AsDouble() => _value is double d ? d : (_value is float f ? f : 0.0);
 
     public static implicit operator Variant(bool v) => new(v);
     public static implicit operator Variant(int v) => new(v);

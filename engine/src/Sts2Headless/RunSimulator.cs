@@ -442,6 +442,7 @@ public class RunSimulator
         {
             if (_runState != null)
                 CleanUp();
+            LocPatches.ClearRecentDeckUpgrades();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
             SyncLocManagerLanguage(lang);
@@ -528,7 +529,7 @@ public class RunSimulator
             LocPatches._bundleSimRef = this;
 
             // Now we should be at the map — detect decision point
-            return DetectDecisionPoint();
+            return AttachPendingUpgradeNotice(DetectDecisionPoint());
         }
         catch (Exception ex)
         {
@@ -707,7 +708,7 @@ public class RunSimulator
             RunManager.Instance.EnterRoom(room).GetAwaiter().GetResult();
             _syncCtx.Pump();
             WaitForActionExecutor();
-            return DetectDecisionPoint();
+            return AttachPendingUpgradeNotice(DetectDecisionPoint());
         }
         catch (Exception ex) { return ErrorWithTrace("EnterRoom failed", ex); }
     }
@@ -1213,8 +1214,36 @@ public class RunSimulator
         }
     }
 
+    private Rng CloneActiveTransformRng(Player player)
+    {
+        if (_runState?.CurrentRoom is EventRoom evRoom &&
+            evRoom.LocalMutableEvent is EventModel ev &&
+            ev.Rng != null &&
+            ev is AromaOfChaos or MorphicGrove or WhisperingHollow or Symbiote or Trial or EndlessConveyor)
+        {
+            return new Rng(ev.Rng.ToSerializable());
+        }
+        return new Rng(player.PlayerRng.Transformations.ToSerializable());
+    }
+
+    private Dictionary<string, object?> AttachPendingUpgradeNotice(Dictionary<string, object?> res)
+    {
+        var upgraded = LocPatches.DrainRecentDeckUpgrades();
+        if (upgraded.Count > 0)
+        {
+            var exported = new List<Dictionary<string, object?>>();
+            foreach (var c in upgraded)
+            {
+                try { exported.Add(ExportCardPreview(c, false)); } catch { }
+            }
+            if (exported.Count > 0)
+                res["upgraded_cards"] = exported;
+        }
+        return res;
+    }
+
     /// <summary>
-    /// 无副作用预测变化牌结果（克隆 PlayerRng.Transformations，支持单选与多选顺序推演）。
+    /// 无副作用预测变化牌结果（按事件/遗物自动选择 ev.Rng 或 PlayerRng.Transformations，支持单选与多选顺序推演）。
     /// </summary>
     public Dictionary<string, object?> PeekTransform(List<int>? selectedIndices = null)
     {
@@ -1226,7 +1255,7 @@ public class RunSimulator
                 ? _cardSelector.PendingOptions.ToList()
                 : (player.Deck?.Cards?.Where(c => c != null).ToList() ?? new List<CardModel>());
 
-            var workingRng = new Rng(player.PlayerRng.Transformations.ToSerializable());
+            var workingRng = CloneActiveTransformRng(player);
             var selectedSet = new HashSet<int>();
             var selectedPreviews = new Dictionary<string, object?>();
 
@@ -1259,26 +1288,43 @@ public class RunSimulator
         catch (Exception ex) { return ErrorWithTrace("PeekTransform failed", ex); }
     }
 
-    private RelicModel? PeekGrabBagFront(Player player, MegaCrit.Sts2.Core.Entities.Relics.RelicRarity rarity, HashSet<string>? excludeIds = null, Func<RelicModel, bool>? filter = null)
+    private RelicModel? PeekGrabBagFrontFromBag(RelicGrabBag? bag, MegaCrit.Sts2.Core.Entities.Relics.RelicRarity rarity, HashSet<string>? excludeIds = null, Func<RelicModel, bool>? filter = null)
     {
+        if (bag == null) return null;
         try
         {
-            var bag = player.RelicGrabBag;
             var field = bag.GetType().GetField("_deques", NonPublic);
-            if (field?.GetValue(bag) is Dictionary<MegaCrit.Sts2.Core.Entities.Relics.RelicRarity, List<RelicModel>> deques &&
-                deques.TryGetValue(rarity, out var list))
+            if (field?.GetValue(bag) is not Dictionary<MegaCrit.Sts2.Core.Entities.Relics.RelicRarity, List<RelicModel>> deques)
+                return null;
+            var cur = rarity;
+            while (cur != MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.None)
             {
-                foreach (var r in list)
+                if (deques.TryGetValue(cur, out var list))
                 {
-                    if (excludeIds != null && excludeIds.Contains(r.Id.Entry)) continue;
-                    if (filter != null && !filter(r)) continue;
-                    try { if (r.IsAllowed(_runState!)) return r; }
-                    catch { return r; }
+                    foreach (var r in list)
+                    {
+                        if (excludeIds != null && excludeIds.Contains(r.Id.Entry)) continue;
+                        if (filter != null && !filter(r)) continue;
+                        try { if (r.IsAllowed(_runState!)) return r; }
+                        catch { return r; }
+                    }
                 }
+                cur = cur switch
+                {
+                    MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Shop => MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Common,
+                    MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Common => MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Uncommon,
+                    MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Uncommon => MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Rare,
+                    _ => MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.None,
+                };
             }
         }
         catch { }
         return null;
+    }
+
+    private RelicModel? PeekGrabBagFront(Player player, MegaCrit.Sts2.Core.Entities.Relics.RelicRarity rarity, HashSet<string>? excludeIds = null, Func<RelicModel, bool>? filter = null)
+    {
+        return PeekGrabBagFrontFromBag(player.RelicGrabBag, rarity, excludeIds, filter);
     }
 
     private Dictionary<string, object?> ExportRelicPreview(RelicModel r)
@@ -1494,7 +1540,7 @@ public class RunSimulator
                 if (r != null) byRarity[rar.ToString()] = ExportRelicPreview(r);
             }
 
-            // 克隆 Rewards RNG 预测下一次随机奖励遗物的稀有度与具体遗物
+            // 克隆 Rewards RNG 预测下一次直接奖励遗物的稀有度与具体遗物
             object? nextReward = null;
             try
             {
@@ -1505,10 +1551,37 @@ public class RunSimulator
             }
             catch { }
 
+            // 宝箱房精确预测：使用 RunState.Rng.TreasureRoomRelics + SharedRelicGrabBag（与 TreasureRoomRelicSynchronizer 完全一致）
+            object? treasureNext = null;
+            var treasureList = new List<Dictionary<string, object?>>();
+            try
+            {
+                if (_runState.Rng?.TreasureRoomRelics != null && _runState.SharedRelicGrabBag != null)
+                {
+                    var trRng = new Rng(_runState.Rng.TreasureRoomRelics.ToSerializable());
+                    var ex = new HashSet<string>();
+                    int rounds = _runState.GameMode == GameMode.Blitz ? 2 : 1;
+                    for (int ri = 0; ri < rounds; ri++)
+                    {
+                        var trRar = RelicFactory.RollRarity(trRng);
+                        var trRelic = PeekGrabBagFrontFromBag(_runState.SharedRelicGrabBag, trRar, ex);
+                        if (trRelic != null)
+                        {
+                            ex.Add(trRelic.Id.Entry);
+                            treasureList.Add(ExportRelicPreview(trRelic));
+                        }
+                    }
+                    if (treasureList.Count > 0) treasureNext = treasureList[0];
+                }
+            }
+            catch { }
+
             return new Dictionary<string, object?>
             {
                 ["type"] = "peek_relics",
                 ["next_reward"] = nextReward,
+                ["treasure_next"] = treasureNext,
+                ["treasure_relics"] = treasureList.Count > 0 ? treasureList : null,
                 ["by_rarity"] = byRarity,
             };
         }
@@ -1797,24 +1870,53 @@ public class RunSimulator
                 return sections;
             }
 
-            if (relic is SandCastle)
+            if (relic is SandCastle or WarHammer or FragrantMushroom or Whetstone or WarPaint)
             {
-                int n = 6;
-                try { n = relic.DynamicVars.Cards.IntValue; } catch { }
-                var picked = (player.Deck?.Cards?.Where(c => c != null && c.IsUpgradable).ToList() ?? new List<CardModel>())
+                int n = relic is SandCastle ? 6 : (relic is WarHammer ? 4 : (relic is FragrantMushroom ? 3 : 2));
+                try { if (relic.DynamicVars.ContainsKey("Cards")) n = relic.DynamicVars.Cards.IntValue; } catch { }
+                IEnumerable<CardModel> pool = player.Deck?.Cards?.Where(c => c != null && c.IsUpgradable) ?? Enumerable.Empty<CardModel>();
+                if (relic is Whetstone) pool = pool.Where(c => c.Type == CardType.Attack);
+                else if (relic is WarPaint) pool = pool.Where(c => c.Type == CardType.Skill);
+                var picked = pool.ToList()
                     .StableShuffle(player.PlayerRng.NonCombatGeneration)
                     .Take(n)
                     .ToList();
                 if (picked.Count > 0)
                 {
+                    var rName = _loc.Relic(relic.Id.Entry);
                     sections.Add(new Dictionary<string, object?>
                     {
                         ["kind"] = "cards",
-                        ["label"] = $"沙堡预计随机升级 ({picked.Count}张)",
+                        ["label"] = $"{rName}预计随机升级 ({picked.Count}张)",
                         ["cards"] = picked.Select(c => ExportCardPreview(c, false)).ToList(),
                     });
                 }
                 return sections;
+            }
+
+            if (relic is DustyTome dt)
+            {
+                try
+                {
+                    if (dt.AncientCard != null && dt.AncientCard != ModelId.none)
+                    {
+                        var ac = ModelDb.GetByIdOrNull<CardModel>(dt.AncientCard)?.ToMutable();
+                        if (ac != null)
+                        {
+                            ac.UpgradeInternal();
+                            ac.FinalizeUpgradeInternal();
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "cards",
+                                ["source"] = "info",
+                                ["label"] = "尘封典籍附带先古牌",
+                                ["cards"] = new List<Dictionary<string, object?>> { ExportCardPreview(ac, false) },
+                            });
+                            return sections;
+                        }
+                    }
+                }
+                catch { }
             }
 
             if (relic is BeautifulBracelet)
@@ -2276,6 +2378,157 @@ public class RunSimulator
                         catch { }
                     }
                 }
+                else if (ev is Reflections && ev.Rng != null && tk.EndsWith(".TOUCH_A_MIRROR", StringComparison.Ordinal))
+                {
+                    var rngCopy = new Rng(ev.Rng.ToSerializable());
+                    var deckCards = player.Deck?.Cards?.Where(c => c != null).ToList() ?? new List<CardModel>();
+                    var upgradedList = deckCards.Where(c => c.IsUpgraded).ToList();
+                    var downgraded = new List<CardModel>();
+                    for (int di = 0; di < 2 && upgradedList.Count > 0; di++)
+                    {
+                        var pick = rngCopy.NextItem(upgradedList);
+                        if (pick == null) break;
+                        upgradedList.Remove(pick);
+                        downgraded.Add(pick);
+                    }
+                    var downgradedSet = new HashSet<CardModel>(downgraded);
+                    var upgradableList = deckCards.Where(c => c.IsUpgradable || downgradedSet.Contains(c)).ToList();
+                    var willUpgrade = new List<CardModel>();
+                    for (int ui = 0; ui < 4 && upgradableList.Count > 0; ui++)
+                    {
+                        var pick = rngCopy.NextItem(upgradableList);
+                        if (pick == null) break;
+                        upgradableList.Remove(pick);
+                        willUpgrade.Add(pick);
+                    }
+                    if (downgraded.Count > 0)
+                    {
+                        sections.Add(new Dictionary<string, object?>
+                        {
+                            ["kind"] = "cards",
+                            ["label"] = $"预计随机降级 ({downgraded.Count}张)",
+                            ["cards"] = downgraded.Select(c => ExportCardPreview(c, false)).ToList(),
+                        });
+                    }
+                    if (willUpgrade.Count > 0)
+                    {
+                        sections.Add(new Dictionary<string, object?>
+                        {
+                            ["kind"] = "cards",
+                            ["label"] = $"预计随机升级 ({willUpgrade.Count}张)",
+                            ["cards"] = willUpgrade.Select(c => ExportCardPreview(c, false)).ToList(),
+                        });
+                    }
+                    relicHandled = true;
+                }
+                else if (ev is TabletOfTruth && ev.Rng != null && tk.Contains("DECIPHER", StringComparison.Ordinal))
+                {
+                    var rngCopy = new Rng(ev.Rng.ToSerializable());
+                    var upgradableList = player.Deck?.Cards?.Where(c => c != null && c.IsUpgradable).ToList() ?? new List<CardModel>();
+                    int curDecipher = 0;
+                    try
+                    {
+                        var df = typeof(TabletOfTruth).GetField("_decipherCount", NonPublic);
+                        if (df?.GetValue(ev) is int iv) curDecipher = iv;
+                    }
+                    catch { }
+                    if (curDecipher >= 3)
+                    {
+                        if (upgradableList.Count > 0)
+                        {
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "cards",
+                                ["source"] = "info",
+                                ["label"] = $"将升级牌组中全部可升级牌 ({upgradableList.Count}张)",
+                                ["cards"] = upgradableList.Take(12).Select(c => ExportCardPreview(c, false)).ToList(),
+                            });
+                        }
+                    }
+                    else if (upgradableList.Count > 0)
+                    {
+                        var pick = rngCopy.NextItem(upgradableList);
+                        if (pick != null)
+                        {
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "cards",
+                                ["label"] = "预计随机升级 (1张)",
+                                ["cards"] = new List<Dictionary<string, object?>> { ExportCardPreview(pick, false) },
+                            });
+                        }
+                    }
+                    relicHandled = true;
+                }
+                else if (ev is BattlewornDummy && ev.Rng != null && tk.EndsWith(".SETTING_2", StringComparison.Ordinal))
+                {
+                    var rngCopy = new Rng(ev.Rng.ToSerializable());
+                    var picked = (player.Deck?.Cards?.Where(c => c != null && c.IsUpgradable).ToList() ?? new List<CardModel>())
+                        .StableShuffle(rngCopy)
+                        .Take(2)
+                        .ToList();
+                    if (picked.Count > 0)
+                    {
+                        sections.Add(new Dictionary<string, object?>
+                        {
+                            ["kind"] = "cards",
+                            ["label"] = $"胜利后预计随机升级 ({picked.Count}张)",
+                            ["cards"] = picked.Select(c => ExportCardPreview(c, false)).ToList(),
+                        });
+                        relicHandled = true;
+                    }
+                }
+                else if (ev is EndlessConveyor && ev.Rng != null)
+                {
+                    var rngCopy = new Rng(ev.Rng.ToSerializable());
+                    if (tk.EndsWith(".OBSERVE_CHEF", StringComparison.Ordinal))
+                    {
+                        var upgradableList = player.Deck?.Cards?.Where(c => c != null && c.IsUpgradable).ToList() ?? new List<CardModel>();
+                        var pick = upgradableList.Count > 0 ? rngCopy.NextItem(upgradableList) : null;
+                        if (pick != null)
+                        {
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "cards",
+                                ["label"] = "预计随机升级 (1张)",
+                                ["cards"] = new List<Dictionary<string, object?>> { ExportCardPreview(pick, false) },
+                            });
+                            relicHandled = true;
+                        }
+                    }
+                    else if (tk.EndsWith(".GRAB_CURRENT_DISH", StringComparison.Ordinal))
+                    {
+                        string? dishId = null;
+                        try
+                        {
+                            var cf = typeof(EndlessConveyor).GetField("_currentDish", NonPublic);
+                            var dishObj = cf?.GetValue(ev);
+                            var idf = dishObj?.GetType().GetField("id", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                            dishId = idf?.GetValue(dishObj)?.ToString();
+                        }
+                        catch { }
+                        if (dishId == "SPICY_SNAPPY")
+                        {
+                            var upgradableList = player.Deck?.Cards?.Where(c => c != null && c.IsUpgradable).ToList() ?? new List<CardModel>();
+                            var pick = upgradableList.Count > 0 ? rngCopy.NextItem(upgradableList) : null;
+                            if (pick != null)
+                            {
+                                sections.Add(new Dictionary<string, object?>
+                                {
+                                    ["kind"] = "cards",
+                                    ["label"] = "预计随机升级 (1张)",
+                                    ["cards"] = new List<Dictionary<string, object?>> { ExportCardPreview(pick, false) },
+                                });
+                                relicHandled = true;
+                            }
+                        }
+                    }
+                }
+                else if (ev is WoodCarvings && (tk.EndsWith(".BIRD", StringComparison.Ordinal) || tk.EndsWith(".TORIC", StringComparison.Ordinal)))
+                {
+                    // 木雕的鸟/圆环是固定变化为啄击/坚韧之环，不走随机变化，避免误触发下方随机变化预览
+                    relicHandled = true;
+                }
             }
 
             int GetOptionIntVar(string key, int fallback = 0)
@@ -2299,7 +2552,7 @@ public class RunSimulator
                 return fallback;
             }
 
-            // 1. 变化牌预览（变化 / Transform）
+            // 1. 变化牌预览（变化 / Transform — 事件用 ev.Rng，遗物用 PlayerRng.Transformations）
             if (!relicHandled && (text.Contains("变化") || text.Contains("Transform", StringComparison.OrdinalIgnoreCase)))
             {
                 int trCount = GetOptionIntVar("Cards", 0);
@@ -2312,7 +2565,7 @@ public class RunSimulator
                 var deck = player.Deck?.Cards?.Where(c => c != null && c.IsTransformable).ToList() ?? new List<CardModel>();
                 var seenIds = new HashSet<string>();
                 var pairs = new List<Dictionary<string, object?>>();
-                var baseTr = player.PlayerRng.Transformations.ToSerializable();
+                var baseTr = CloneActiveTransformRng(player).ToSerializable();
                 foreach (var c in deck)
                 {
                     if (!seenIds.Add(c.Id.Entry + (c.IsUpgraded ? "+" : ""))) continue;
@@ -2484,6 +2737,7 @@ public class RunSimulator
         {
             if (_runState != null)
                 CleanUp();
+            LocPatches.ClearRecentDeckUpgrades();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
             SyncLocManagerLanguage(lang);
@@ -2871,59 +3125,35 @@ public class RunSimulator
                 return DetectDecisionPoint();
             }
 
-            switch (action)
+            Dictionary<string, object?> actionResult = action switch
             {
-                case "select_map_node":
-                    return DoMapSelect(player, args);
-                case "play_card":
-                    return DoPlayCard(player, args);
-                case "end_turn":
-                    return DoEndTurn(player);
-                case "choose_option":
-                    return DoChooseOption(player, args);
-                case "select_card_reward":
-                    return DoSelectCardReward(player, args);
-                case "skip_card_reward":
-                    return DoSkipCardReward(player);
-                case "select_card_reward_alternative":
-                    return DoSelectCardRewardAlternative(player, args);
-                case "claim_pending_potion":
-                    return DoClaimPendingPotion(player, args);
-                case "skip_pending_potions":
-                    return DoSkipPendingPotions(player);
-                case "buy_card":
-                    return DoBuyCard(player, args);
-                case "buy_relic":
-                    return DoBuyRelic(player, args);
-                case "buy_potion":
-                    return DoBuyPotion(player, args);
-                case "buy_blitz_entry":
-                    return DoBuyBlitzEntry(player, args);
-                case "remove_card":
-                    return DoRemoveCard(player);
-                case "throw_foul_potion":
-                    return DoThrowFoulPotion(player, args);
-                case "crystal_sphere_click":
-                    return DoCrystalSphereClick(player, args);
-                case "crystal_sphere_tool":
-                    return DoCrystalSphereTool(player, args);
-                case "select_bundle":
-                    return DoSelectBundle(player, args);
-                case "select_cards":
-                    return DoSelectCards(player, args);
-                case "skip_select":
-                    return DoSkipSelect(player);
-                case "use_potion":
-                    return DoUsePotion(player, args);
-                case "discard_potion":
-                    return DoDiscardPotion(player, args);
-                case "leave_room":
-                    return DoLeaveRoom(player);
-                case "proceed":
-                    return DoProceed(player);
-                default:
-                    return Error($"Unknown action: {action}");
-            }
+                "select_map_node" => DoMapSelect(player, args),
+                "play_card" => DoPlayCard(player, args),
+                "end_turn" => DoEndTurn(player),
+                "choose_option" => DoChooseOption(player, args),
+                "select_card_reward" => DoSelectCardReward(player, args),
+                "skip_card_reward" => DoSkipCardReward(player),
+                "select_card_reward_alternative" => DoSelectCardRewardAlternative(player, args),
+                "claim_pending_potion" => DoClaimPendingPotion(player, args),
+                "skip_pending_potions" => DoSkipPendingPotions(player),
+                "buy_card" => DoBuyCard(player, args),
+                "buy_relic" => DoBuyRelic(player, args),
+                "buy_potion" => DoBuyPotion(player, args),
+                "buy_blitz_entry" => DoBuyBlitzEntry(player, args),
+                "remove_card" => DoRemoveCard(player),
+                "throw_foul_potion" => DoThrowFoulPotion(player, args),
+                "crystal_sphere_click" => DoCrystalSphereClick(player, args),
+                "crystal_sphere_tool" => DoCrystalSphereTool(player, args),
+                "select_bundle" => DoSelectBundle(player, args),
+                "select_cards" => DoSelectCards(player, args),
+                "skip_select" => DoSkipSelect(player),
+                "use_potion" => DoUsePotion(player, args),
+                "discard_potion" => DoDiscardPotion(player, args),
+                "leave_room" => DoLeaveRoom(player),
+                "proceed" => DoProceed(player),
+                _ => Error($"Unknown action: {action}"),
+            };
+            return AttachPendingUpgradeNotice(actionResult);
         }
         catch (Exception ex)
         {
@@ -4226,7 +4456,7 @@ public class RunSimulator
         checkCardSelect:
         if (_cardSelector.HasPending && _cardSelector.PendingOptions != null)
         {
-            var baseTransformRng = player.PlayerRng.Transformations.ToSerializable();
+            var baseTransformRng = CloneActiveTransformRng(player).ToSerializable();
             var opts = _cardSelector.PendingOptions.Select((card, i) =>
             {
                 var stats = new Dictionary<string, object?>();
@@ -6995,6 +7225,26 @@ public class RunSimulator
             }
             catch (Exception ex) { Console.Error.WriteLine($"[WARN] CardSelectCmd prompt patch: {ex.Message}"); }
 
+            // Track permanent deck card upgrades via CardCmd.Upgrade(IEnumerable<CardModel>, CardPreviewStyle)
+            try
+            {
+                var upgMethod = typeof(MegaCrit.Sts2.Core.Commands.CardCmd).GetMethod("Upgrade",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public,
+                    null,
+                    new[] { typeof(IEnumerable<CardModel>), typeof(MegaCrit.Sts2.Core.Nodes.CommonUi.CardPreviewStyle) },
+                    null);
+                var upgPrefix = typeof(LocPatches).GetMethod(nameof(LocPatches.CardCmdUpgradePrefix),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                var upgPostfix = typeof(LocPatches).GetMethod(nameof(LocPatches.CardCmdUpgradePostfix),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                if (upgMethod != null && upgPrefix != null && upgPostfix != null)
+                {
+                    harmony.Patch(upgMethod, new HarmonyMethod(upgPrefix), new HarmonyMethod(upgPostfix));
+                    Console.Error.WriteLine("[INFO] Patched CardCmd.Upgrade (deck upgrade tracking)");
+                }
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[WARN] CardCmd.Upgrade patch: {ex.Message}"); }
+
             // Track authoritative victory/defeat from RunManager.OnEnded(bool isVictory)
             // (WinRun() calls GuaranteeKillAllPlayers() right after OnEnded(true), so Creature.IsDead alone cannot distinguish victory!)
             try
@@ -7111,6 +7361,50 @@ public class RunSimulator
     {
         public static bool RunEndedFlag;
         public static bool RunEndedVictory;
+
+        private static readonly List<CardModel> _recentDeckUpgrades = new();
+
+        public static void ClearRecentDeckUpgrades()
+        {
+            lock (_recentDeckUpgrades) { _recentDeckUpgrades.Clear(); }
+        }
+
+        public static List<CardModel> DrainRecentDeckUpgrades()
+        {
+            lock (_recentDeckUpgrades)
+            {
+                if (_recentDeckUpgrades.Count == 0) return new List<CardModel>();
+                var copy = new List<CardModel>(_recentDeckUpgrades);
+                _recentDeckUpgrades.Clear();
+                return copy;
+            }
+        }
+
+        public static void CardCmdUpgradePrefix(ref IEnumerable<CardModel>? cards, out List<CardModel> __state)
+        {
+            __state = new List<CardModel>();
+            if (cards == null) return;
+            var list = cards.ToList();
+            cards = list;
+            foreach (var c in list)
+            {
+                if (c != null && c.IsUpgradable && (c.CombatState == null || c.Pile?.Type == PileType.Deck))
+                    __state.Add(c);
+            }
+        }
+
+        public static void CardCmdUpgradePostfix(List<CardModel>? __state)
+        {
+            if (__state == null || __state.Count == 0) return;
+            lock (_recentDeckUpgrades)
+            {
+                foreach (var c in __state)
+                {
+                    if (c != null && c.IsUpgraded)
+                        _recentDeckUpgrades.Add(c);
+                }
+            }
+        }
 
         public static void RunManagerOnEndedPrefix(bool isVictory)
         {

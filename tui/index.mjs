@@ -487,6 +487,10 @@ function buildLeftLines(leftW) {
     );
   }
   out.push(`${A.dim}${"─".repeat(Math.max(20, leftW - 2))}${A.rst}`);
+  if (Array.isArray(st.upgraded_cards) && st.upgraded_cards.length) {
+    const names = st.upgraded_cards.map((c) => `${c.name}${c.upgrade_level > 1 ? "+" + c.upgrade_level : "+"}`).join(" · ");
+    out.push(`${A.brightGreen}↑ ${L("卡牌升级", "Upgraded")} (${st.upgraded_cards.length}): ${names}${A.rst}`);
+  }
 
   const dec = st.decision;
   if (dec === "event_choice") {

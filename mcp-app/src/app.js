@@ -1938,6 +1938,19 @@ async function refreshMultiTransformPreviews() {
 /* =========================================================
    决策状态机
    ========================================================= */
+function emitUpgradeNotice(st) {
+  if (!Array.isArray(st?.upgraded_cards) || !st.upgraded_cards.length) return;
+  const items = st.upgraded_cards.map((c) => {
+    const stat = cardStat(c);
+    const tip = cardTipHtml(c).replace(/"/g, "&quot;");
+    const meta = [cardCostText(c), stat].filter(Boolean).join("·");
+    return '<span data-tip="' + tip + '">' + cardNameHtml(c) +
+      (meta ? '<span class="dim">(' + esc(meta) + ")</span>" : "") + "</span>";
+  }).join('<span class="dim"> · </span>');
+  const cnt = st.upgraded_cards.length;
+  line("upgrade", '<span class="g">↑ 卡牌升级' + (cnt > 1 ? " (" + cnt + "张)" : "") + ":</span> " + items, "t-reward");
+}
+
 async function apply(st) {
   S.prev = S.st;
   S.st = st;
@@ -1973,6 +1986,7 @@ async function apply(st) {
     } else {
       clampTargetIdx(st.enemies || []);
     }
+    emitUpgradeNotice(st);
     renderPanel(st);
     syncStealthView();
     return;
@@ -1980,6 +1994,7 @@ async function apply(st) {
 
   clearCurView();
   const viewAnchor = $("log").lastElementChild;
+  emitUpgradeNotice(st);
 
   if (d === "event_choice") {
     S.phase = "event";
@@ -2788,10 +2803,29 @@ function drawMap(map, selectable, initialMode) {
 
       if (n.type === "Treasure" || n.type === "Elite") {
         const showRelicHint = (pr) => {
-          const nr = pr?.next_reward;
-          if (!nr) return;
-          if (svgEl.classList.contains("hl-active") && svgEl.querySelector('.mnode.hl-self[data-node="' + k + '"]')) {
-            inspectEl.innerHTML = baseInspect + ' <span class="dim">|</span> <span class="c">下件遗物: ' + esc(nr.name) + "</span>";
+          if (!svgEl.classList.contains("hl-active") || !svgEl.querySelector('.mnode.hl-self[data-node="' + k + '"]')) return;
+          let hintHtml = "";
+          if (n.type === "Treasure") {
+            const trs = Array.isArray(pr?.treasure_relics) && pr.treasure_relics.length
+              ? pr.treasure_relics
+              : (pr?.treasure_next ? [pr.treasure_next] : []);
+            if (trs.length) {
+              hintHtml = '宝箱必出: ' + trs.map((r) => esc(r.name)).join(" + ");
+            }
+          } else {
+            const br = pr?.by_rarity || {};
+            const parts = [];
+            if (br.Common?.name) parts.push("普·" + esc(br.Common.name));
+            if (br.Uncommon?.name) parts.push("罕·" + esc(br.Uncommon.name));
+            if (br.Rare?.name) parts.push("稀·" + esc(br.Rare.name));
+            if (parts.length) {
+              hintHtml = "精英遗物队首: " + parts.join(" / ");
+            } else if (pr?.next_reward?.name) {
+              hintHtml = "下件遗物: " + esc(pr.next_reward.name);
+            }
+          }
+          if (hintHtml) {
+            inspectEl.innerHTML = baseInspect + ' <span class="dim">|</span> <span class="c">' + hintHtml + "</span>";
           }
         };
         if (relicPeekCache) showRelicHint(relicPeekCache);

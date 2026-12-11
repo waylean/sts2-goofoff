@@ -192,6 +192,17 @@ body.stealth-compact #code-cover .cc-foot{display:none}
 .cfg-btn.mod-bad.on{border-color:var(--red);color:var(--red);background:color-mix(in srgb,var(--red) 10%,var(--bg2))}
 .mod-box{margin:2px 0 4px 4.5em;display:flex;flex-wrap:wrap;gap:4px}
 
+/* ---------- persistent upgrade notice bar (visible even when log is hidden) ---------- */
+#notice-bar{
+  flex:0 0 auto;display:none;align-items:baseline;gap:8px;
+  padding:4px 8px;border-top:1px solid color-mix(in srgb,var(--green) 42%,var(--line));
+  background:color-mix(in srgb,var(--green) 9%,var(--bg2));
+  font-size:12px;line-height:1.5;
+}
+#notice-bar .nb-body{flex:1 1 auto;min-width:0;white-space:pre-wrap;word-break:break-word}
+#notice-bar .nb-close{cursor:pointer;color:var(--dim);font-size:11px;padding:0 4px;border:none;background:transparent;font-family:inherit;flex:0 0 auto}
+#notice-bar .nb-close:hover{color:var(--fg)}
+
 /* ---------- fixed status panel ---------- */
 #panel{
   flex:0 0 auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line);
@@ -437,6 +448,8 @@ body.stealth-compact #code-cover .cc-foot{display:none}
     </section>
     <main id="log"></main>
   </div>
+
+  <div id="notice-bar" role="status" aria-live="polite"></div>
 
   <section id="panel">
     <div class="row"><span class="pipe">⎿</span><span id="self-line"></span></div>

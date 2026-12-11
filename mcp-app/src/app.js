@@ -1938,8 +1938,19 @@ async function refreshMultiTransformPreviews() {
 /* =========================================================
    决策状态机
    ========================================================= */
+function hideNoticeBar() {
+  const nb = $("notice-bar");
+  if (!nb) return;
+  nb.style.display = "none";
+  nb.innerHTML = "";
+}
+
 function emitUpgradeNotice(st) {
-  if (!Array.isArray(st?.upgraded_cards) || !st.upgraded_cards.length) return;
+  const nb = $("notice-bar");
+  if (!Array.isArray(st?.upgraded_cards) || !st.upgraded_cards.length) {
+    hideNoticeBar();
+    return;
+  }
   const items = st.upgraded_cards.map((c) => {
     const stat = cardStat(c);
     const tip = cardTipHtml(c).replace(/"/g, "&quot;");
@@ -1948,7 +1959,14 @@ function emitUpgradeNotice(st) {
       (meta ? '<span class="dim">(' + esc(meta) + ")</span>" : "") + "</span>";
   }).join('<span class="dim"> · </span>');
   const cnt = st.upgraded_cards.length;
-  line("upgrade", '<span class="g">↑ 卡牌升级' + (cnt > 1 ? " (" + cnt + "张)" : "") + ":</span> " + items, "t-reward");
+  const html = '<span class="g">↑ 卡牌升级' + (cnt > 1 ? " (" + cnt + "张)" : "") + ":</span> " + items;
+  if (nb) {
+    nb.innerHTML = '<span class="nb-body">' + html + '</span><button class="nb-close" title="关闭提示">×</button>';
+    nb.style.display = "flex";
+    const closeBtn = nb.querySelector(".nb-close");
+    if (closeBtn) closeBtn.onclick = hideNoticeBar;
+  }
+  line("upgrade", html, "t-reward");
 }
 
 async function apply(st) {
@@ -3458,7 +3476,7 @@ function positionTip(el) {
   tip.style.left = "auto";
   tip.style.right = "12px";
 
-  const inPanel = Boolean(el.closest && el.closest("#panel"));
+  const inPanel = Boolean(el.closest && (el.closest("#panel") || el.closest("#notice-bar")));
   let top;
   if (inPanel) {
     // 悬停底部状态栏（手牌/遗物/药水/牌堆）时，停靠在状态栏正上方的右下角

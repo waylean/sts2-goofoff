@@ -264,6 +264,12 @@ class Program
                 return sim.SetPlayer(args);
             }
 
+            case "obtain_relic":
+            {
+                var relicId = cmd.TryGetProperty("relic", out var rEl) ? rEl.GetString() ?? "" : "";
+                return sim.ObtainRelic(relicId);
+            }
+
             case "enter_room":
             {
                 var roomType = cmd.TryGetProperty("type", out var rt) ? rt.GetString() ?? "" : "";

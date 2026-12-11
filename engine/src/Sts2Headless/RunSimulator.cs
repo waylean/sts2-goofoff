@@ -268,11 +268,23 @@ public class RunSimulator
             .Select(e => new Dictionary<string, object?> { ["cls"] = e.GetType().Name, ["id"] = e.Id.Entry })
             .OrderBy(e => e["id"]?.ToString())
             .ToList();
+        var relics = ModelDb.AllRelics
+            .Where(r => !r.GetType().Name.Contains("Mock", StringComparison.OrdinalIgnoreCase) &&
+                        !r.GetType().Name.Contains("Deprecated", StringComparison.OrdinalIgnoreCase))
+            .Select(r => new Dictionary<string, object?>
+            {
+                ["cls"] = r.GetType().Name,
+                ["id"] = r.Id.Entry,
+                ["rarity"] = r.Rarity.ToString(),
+            })
+            .OrderBy(r => r["id"]?.ToString())
+            .ToList();
         return new Dictionary<string, object?>
         {
             ["type"] = "audit_ids",
             ["events"] = events,
             ["encounters"] = encounters,
+            ["relics"] = relics,
         };
     }
 
@@ -645,6 +657,29 @@ public class RunSimulator
             };
         }
         catch (Exception ex) { return ErrorWithTrace("SetPlayer failed", ex); }
+    }
+
+    public Dictionary<string, object?> ObtainRelic(string relicId)
+    {
+        try
+        {
+            if (_runState == null) return Error("No run in progress");
+            var player = _runState.Players[0];
+            var model = ModelDb.GetByIdOrNull<RelicModel>(new ModelId("RELIC", relicId));
+            if (model == null) return Error($"Unknown relic: {relicId}");
+            var mutable = model.ToMutable();
+            Exception? bgEx = null;
+            RunBackgroundWithSelectionYield(async () =>
+            {
+                try { await RelicCmd.Obtain(mutable, player); }
+                catch (Exception ex) { bgEx = ex; throw; }
+            }, $"ObtainRelic:{relicId}");
+            DrainCustomPotionRewards();
+            if (bgEx != null)
+                return ErrorWithTrace($"ObtainRelic '{relicId}' failed", bgEx);
+            return AttachPendingUpgradeNotice(DetectDecisionPoint());
+        }
+        catch (Exception ex) { return ErrorWithTrace($"ObtainRelic '{relicId}' failed", ex); }
     }
 
     public Dictionary<string, object?> EnterRoom(string roomType, string? encounter, string? eventId)
@@ -3671,26 +3706,10 @@ public class RunSimulator
         var relicCost = entry.Cost;
         try
         {
-            // The pickup effect can open a card_select (e.g. KIFUDA → enchant up to 3 with
-            // Adroit, #80). Run the purchase on a background task and yield as soon as a
-            // pending selection appears so the caller can resolve it; the background task
-            // continues once the selector's TCS is fed by select_cards.
-            var task = Task.Run(() => entry.OnTryPurchaseUnsynchronized(inv));
-            for (int i = 0; i < 100; i++)
-            {
-                _syncCtx.Pump();
-                if (_cardSelector.HasPending || _cardSelector.HasPendingReward) break;
-                if (_pendingBundles != null) break;
-                if (task.IsCompleted) break;
-                Thread.Sleep(10);
-            }
-            if (_cardSelector.HasPending || _cardSelector.HasPendingReward || _pendingBundles != null)
-            {
-                Log($"Buy relic {relicName}: yielded for pending selection");
-                return DetectDecisionPoint();
-            }
-            if (!task.IsCompleted) task.Wait(2000);
-            _syncCtx.Pump();
+            // The pickup effect can open a card_select, card_reward, or custom potion/relic rewards
+            // (e.g. KIFUDA, DOLLY'S MIRROR, ORRERY, CAULDRON).
+            RunBackgroundWithSelectionYield(() => entry.OnTryPurchaseUnsynchronized(inv), $"BuyRelic:{relicName}");
+            DrainCustomPotionRewards();
             Log($"Bought relic: {relicName} for {relicCost}g");
         }
         catch (Exception ex) { return Error($"Buy relic failed: {ex.Message}"); }
@@ -5724,13 +5743,13 @@ public class RunSimulator
                 var shcard = new Dictionary<string, object?>
                 {
                     ["index"] = i,
-                    ["name"] = _loc.Card(entry),
+                    ["name"] = card != null ? _loc.Card(entry) : "已售出",
                     ["type"] = card?.Type.ToString() ?? "?",
                     ["rarity"] = card?.Rarity.ToString() ?? "?",
                     ["upgraded"] = card?.IsUpgraded ?? false,
                     ["upgrade_level"] = card?.CurrentUpgradeLevel ?? 0,
                     ["card_cost"] = cardCost,
-                    ["description"] = _loc.Bilingual("cards", entry + ".description"),
+                    ["description"] = card != null ? _loc.Bilingual("cards", entry + ".description") : "",
                     ["stats"] = stats.Count > 0 ? stats : null,
                     ["keywords"] = shopkws?.Count > 0 ? shopkws : null,
                     ["after_upgrade"] = card != null ? GetUpgradedInfo(card) : null,
@@ -6824,6 +6843,24 @@ public class RunSimulator
             _rewardAltChoice = -1;
             _rewardWait?.Set();
         }
+
+        public void Reset()
+        {
+            var tcs = _pendingTcs;
+            PendingOptions = null;
+            PendingPromptLoc = null;
+            CapturedPromptLoc = null;
+            _pendingTcs = null;
+            tcs?.TrySetResult(Array.Empty<CardModel>());
+
+            var rw = _rewardWait;
+            _rewardChoice = -1;
+            _rewardAltChoice = -1;
+            PendingRewardCards = null;
+            PendingRewardAlternatives = null;
+            _rewardWait = null;
+            rw?.Set();
+        }
     }
 
     internal static class YieldPatches
@@ -7720,6 +7757,12 @@ public class RunSimulator
     {
         try
         {
+            _cardSelector.Reset();
+            var oldBundleTcs = _pendingBundleTcs;
+            _pendingBundles = null;
+            _pendingBundleTcs = null;
+            oldBundleTcs?.TrySetResult(Array.Empty<CardModel>());
+            _pendingEventOptionTask = null;
             if (RunManager.Instance.IsInProgress)
                 RunManager.Instance.CleanUp(graceful: true);
             _runState = null;

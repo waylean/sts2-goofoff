@@ -15,7 +15,8 @@
     "web": "node web/server.mjs",
     "tui": "node tui/index.mjs",
     "mcp": "node mcp-app/server.mjs",
-    "audit": "node scripts/audit-parity.mjs"
+    "audit": "node scripts/audit-parity.mjs",
+    "audit:relics": "node scripts/audit-relics.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.1",

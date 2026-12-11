@@ -258,9 +258,15 @@ export class HeadlessEngine {
   }
 
   _warmStandby() {
-    if (this.standby && this.standby.isAlive()) return;
+    const nowFp = this._getDllFingerprint();
+    if (this.standby && this.standby.isAlive()) {
+      if (!this.standby._dllFp || this.standby._dllFp === nowFp) return;
+      this.standby.kill();
+      this.standby = null;
+    }
     try {
       const w = new EngineWorker(this.paths);
+      w._dllFp = nowFp;
       w.readyPromise
         .then(() => {
           if (!this.catalog && w.isAlive()) {
@@ -312,22 +318,29 @@ export class HeadlessEngine {
     }
   }
 
-  _getDllMtimeMs() {
-    try {
-      return fs.statSync(this.paths.headlessDll).mtimeMs;
-    } catch {
-      return 0;
-    }
+  _getDllFingerprint() {
+    const binDir = path.dirname(this.paths.engineDll);
+    const files = [
+      this.paths.engineDll,
+      path.join(binDir, "GodotSharp.dll"),
+      path.join(this.paths.engineLib, "sts2.dll"),
+    ];
+    return files
+      .map((f) => {
+        try { return Math.floor(fs.statSync(f).mtimeMs); } catch { return 0; }
+      })
+      .join(":");
   }
 
   _isDllUpdated() {
     if (!this._dllMtimeMs) return false;
-    const nowMtime = this._getDllMtimeMs();
-    return nowMtime > 0 && nowMtime !== this._dllMtimeMs;
+    const nowFp = this._getDllFingerprint();
+    return Boolean(nowFp) && nowFp !== this._dllMtimeMs;
   }
 
   async _ensureActive() {
     this._runAutoSyncIfNeeded(false);
+    const nowFp = this._getDllFingerprint();
     if (this.active && this.active.isAlive()) {
       await this.active.readyPromise;
       return this.active;
@@ -335,15 +348,22 @@ export class HeadlessEngine {
     if (this.standby) {
       const w = this.standby;
       this.standby = null;
-      await w.readyPromise;
-      if (w.isAlive()) {
-        this.active = w;
-        this._warmStandby();
-        return this.active;
+      if (w._dllFp && nowFp && w._dllFp !== nowFp) {
+        // Discard stale pre-update standby worker (prevents BadImageFormatException after Steam/DLL rebuild)
+        w.kill();
+      } else {
+        await w.readyPromise;
+        if (w.isAlive()) {
+          this.active = w;
+          this._dllMtimeMs = w._dllFp || nowFp;
+          this._warmStandby();
+          return this.active;
+        }
       }
     }
-    this._dllMtimeMs = this._getDllMtimeMs();
+    this._dllMtimeMs = nowFp;
     this.active = new EngineWorker(this.paths);
+    this.active._dllFp = nowFp;
     await this.active.readyPromise;
     this._warmStandby();
     return this.active;

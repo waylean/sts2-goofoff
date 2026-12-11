@@ -73,9 +73,28 @@ function fillVars(text, vars, ctx) {
   const clean = stripRich(text);
   const lower = {};
   if (vars) for (const [k, v] of Object.entries(vars)) lower[k.toLowerCase()] = v;
-  const getVal = (k) => (vars && vars[k] != null ? vars[k] : lower[k.toLowerCase()]);
-  const evalTpl = (s, depth = 0) => {
-    if (depth > 6 || !s || !s.includes("{")) return s;
+  const getVal = (k) => {
+    if (!k) return undefined;
+    if (vars && vars[k] != null) return vars[k];
+    const lk = k.toLowerCase();
+    if (lower[lk] != null) return lower[lk];
+    const dot = k.indexOf(".");
+    if (dot > 0) {
+      const base = k.slice(0, dot);
+      if (vars && vars[base] != null) return vars[base];
+      const lb = base.toLowerCase();
+      if (lower[lb] != null) return lower[lb];
+    }
+    return undefined;
+  };
+  const fmtPlain = (v) => (typeof v === "number" ? String(Math.trunc(v)) : String(v));
+  const isTruthy = (v) => {
+    if (v === undefined || v === null || v === false || v === "" || v === 0) return false;
+    if (typeof v === "string" && (v === "0" || v.toLowerCase() === "false")) return false;
+    return true;
+  };
+  const evalTpl = (s, depth = 0, scopeVal = undefined) => {
+    if (depth > 8 || !s || !s.includes("{")) return s;
     let out = "", i = 0;
     while (i < s.length) {
       const open = s.indexOf("{", i);
@@ -88,40 +107,59 @@ function fillVars(text, vars, ctx) {
       const colon = inner.indexOf(":");
       const key = colon < 0 ? inner : inner.slice(0, colon);
       const fmt = colon < 0 ? "" : inner.slice(colon + 1);
-      const val = getVal(key);
+      let val = key === "" ? scopeVal : getVal(key);
       if (key === "IfUpgraded") {
         const br = splitTopPipe(fmt.startsWith("show:") ? fmt.slice(5) : fmt);
-        out += evalTpl(ctx?.upgraded ? (br[0] || "") : (br[1] || ""), depth + 1);
+        out += evalTpl(ctx?.upgraded ? (br[0] || "") : (br[1] || ""), depth + 1, Boolean(ctx?.upgraded));
       } else if (key === "InCombat") {
         const br = splitTopPipe(fmt.startsWith("show:") ? fmt.slice(5) : fmt);
-        out += evalTpl(ctx?.inCombat ? (br[0] || "") : (br[1] || ""), depth + 1);
+        out += evalTpl(ctx?.inCombat ? (br[0] || "") : (br[1] || ""), depth + 1, Boolean(ctx?.inCombat));
+      } else if (fmt.startsWith("show:")) {
+        const br = splitTopPipe(fmt.slice(5));
+        out += evalTpl(isTruthy(val) ? (br[0] || "") : (br[1] || ""), depth + 1, val);
       } else if (fmt.startsWith("plural:")) {
         const br = splitTopPipe(fmt.slice(7));
-        const pick = (Number(val) === 1 ? (br[0] || "") : (br[1] ?? br[0] ?? ""))
-          .replace(/\{\}/g, val != null ? String(val) : "");
-        out += evalTpl(pick, depth + 1);
+        const pick = Number(val) === 1 ? (br[0] || "") : (br[1] ?? br[0] ?? "");
+        out += evalTpl(pick, depth + 1, val);
       } else if (fmt.startsWith("choose(")) {
         const m = fmt.match(/^choose\(([^)]*)\):(.*)$/s);
         if (m) {
           const keys = m[1].split("|");
           const br = splitTopPipe(m[2]);
-          const idx = val != null ? keys.findIndex((k) => String(val).toLowerCase() === k.toLowerCase()) : -1;
+          const vStr = val != null ? (typeof val === "number" ? String(Math.trunc(val)) : String(val)) : "";
+          const idx = val != null ? keys.findIndex((k) => vStr.toLowerCase() === k.toLowerCase()) : -1;
           const pick = idx >= 0 ? (br[idx] || "") : (br[keys.length] ?? br[br.length - 1] ?? "");
-          out += evalTpl(pick, depth + 1);
-        } else out += val != null ? String(val) : s.slice(open, j);
+          out += evalTpl(pick, depth + 1, val);
+        } else out += val != null ? fmtPlain(val) : s.slice(open, j);
       } else if (fmt.startsWith("cond:")) {
         const br = splitTopPipe(fmt.slice(5));
-        out += evalTpl(Boolean(val) && Number(val) !== 0 ? (br[0] || "") : (br[1] || ""), depth + 1);
+        out += evalTpl(isTruthy(val) ? (br[0] || "") : (br[1] || ""), depth + 1, val);
       } else if (fmt.startsWith("energyIcons")) {
         const em = fmt.match(/energyIcons\((\d+)\)/);
-        const cnt = val != null ? val : (em ? em[1] : null);
+        const cnt = val != null ? Math.trunc(Number(val)) : (em ? em[1] : null);
         out += IS_EN ? (cnt != null ? `${cnt} Energy` : "Energy") : (cnt != null ? `${cnt}点能量` : "能量");
       } else if (fmt.startsWith("starIcons")) {
         const sm = fmt.match(/starIcons\((\d+)\)/);
-        const cnt = val != null ? val : (sm ? sm[1] : null);
+        const cnt = val != null ? Math.trunc(Number(val)) : (sm ? sm[1] : null);
         out += cnt != null ? `${cnt}★` : "★";
+      } else if (fmt.startsWith("percentLess")) {
+        out += val != null ? String(Math.round((1 - Number(val)) * 100)) : s.slice(open, j);
+      } else if (fmt.startsWith("percentMore")) {
+        out += val != null ? String(Math.round((Number(val) - 1) * 100)) : s.slice(open, j);
+      } else if (fmt.startsWith("abs")) {
+        out += val != null ? String(Math.abs(Math.trunc(Number(val)))) : s.slice(open, j);
+      } else if (fmt.startsWith("diff") || fmt.startsWith("inverseDiff")) {
+        out += val != null ? fmtPlain(val) : s.slice(open, j);
+      } else if (fmt && splitTopPipe(fmt).length > 1) {
+        if (val === undefined) {
+          if (key === "IsMultiplayer") val = false;
+          else if (key === "OnPlayer") val = true;
+          else if (key === "IsTargeting") val = Boolean(ctx?.inCombat);
+        }
+        const br = splitTopPipe(fmt);
+        out += evalTpl(isTruthy(val) ? (br[0] || "") : (br[1] || ""), depth + 1, val);
       } else if (val != null) {
-        out += String(val);
+        out += fmtPlain(val);
       } else {
         out += s.slice(open, j);
       }
@@ -286,7 +324,7 @@ function formatPeekSections(sections, maxW) {
       for (const c of sec.cards) {
         const kws = (c.keywords || []).map((k) => (IS_EN ? k : KW_CN[k] || k)).join("·");
         out.push(`  ${fmtCard(c)}${kws ? ` ${A.dim}[${kws}]${A.rst}` : ""}`);
-        let desc = c.description ? fillVars(c.description, c.stats) : "";
+        let desc = c.description ? fillVars(c.description, c.stats, { upgraded: c.upgraded }) : "";
         if (!desc && c.keywords?.length) {
           desc = c.keywords.map((k) => (kwDesc[k] ? `${IS_EN ? k : KW_CN[k] || k}${IS_EN ? ": " : "："}${kwDesc[k]}` : (IS_EN ? k : KW_CN[k] || k))).join(" ");
         }
@@ -310,7 +348,7 @@ function formatPeekSections(sections, maxW) {
     } else if (sec.kind === "tips" && sec.tips) {
       for (const t of sec.tips) {
         out.push(`  ${A.brightYellow}${t.title}${A.rst}`);
-        for (const l of wrapText(stripRich(t.description), maxW - 4)) {
+        for (const l of wrapText(fillVars(t.description, t.vars), maxW - 4)) {
           out.push(`     ${A.dim}${l}${A.rst}`);
         }
       }
@@ -337,11 +375,11 @@ async function refreshRightPeek(rightW) {
     const idx = Math.max(0, Math.min(T.cursor, opts.length - 1));
     const opt = opts[idx];
     const r = await engine.handleCommand({ cmd: "peek_event_option", option_index: idx });
-    T.peekTitle = `${L("选项", "Option")} #${idx + 1} · ${opt?.title || opt?.label || ""}`;
+    T.peekTitle = `${L("选项", "Option")} #${idx + 1} · ${fillVars(opt?.title || opt?.label || "", opt?.vars)}`;
     if (r?.supported && r.sections?.length) {
       T.peekLines = formatPeekSections(r.sections, rightW);
     } else {
-      T.peekLines = wrapText(stripRich(opt?.description || L("该选项无随机分支", "Deterministic option (no RNG branch)")), rightW).map((l) => `${A.dim}${l}${A.rst}`);
+      T.peekLines = wrapText(fillVars(opt?.description || L("该选项无随机分支", "Deterministic option (no RNG branch)"), opt?.vars), rightW).map((l) => `${A.dim}${l}${A.rst}`);
     }
   } else if (dec === "combat_play") {
     const hand = st.hand || [];
@@ -351,7 +389,7 @@ async function refreshRightPeek(rightW) {
     const lines = [];
     if (card) {
       lines.push(fmtCard(card, T.targetIdx));
-      for (const l of wrapText(fillVars(card.description, card.stats), rightW)) {
+      for (const l of wrapText(fillVars(card.description, card.stats, { upgraded: card.upgraded, inCombat: true }), rightW)) {
         lines.push(`${A.dim}${l}${A.rst}`);
       }
       lines.push("");
@@ -453,8 +491,9 @@ function buildLeftLines(leftW) {
   const dec = st.decision;
   if (dec === "event_choice") {
     out.push(`${A.bold}${A.brightYellow}${st.event_name || L("事件", "Event")}${A.rst}`);
-    if (st.event_description) {
-      for (const l of wrapText(stripRich(st.event_description), leftW - 2).slice(0, 3)) {
+    const evDesc = st.description || st.event_description;
+    if (evDesc) {
+      for (const l of wrapText(fillVars(evDesc, st.event_vars || st.options?.[0]?.vars), leftW - 2).slice(0, 3)) {
         out.push(`${A.dim}${l}${A.rst}`);
       }
     }
@@ -462,8 +501,9 @@ function buildLeftLines(leftW) {
     (st.options || []).forEach((o, i) => {
       const sel = i === T.cursor;
       const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
-      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${sel ? A.brightWhite + A.bold : ""}${o.title || o.label}${A.rst}`);
-      const d = stripRich(o.description || "");
+      const ot = fillVars(o.title || o.label || "", o.vars);
+      out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${sel ? A.brightWhite + A.bold : ""}${ot}${A.rst}`);
+      const d = fillVars(o.description || "", o.vars);
       if (d) {
         for (const l of wrapText(d, leftW - 6).slice(0, 2)) out.push(`      ${A.dim}${l}${A.rst}`);
       }

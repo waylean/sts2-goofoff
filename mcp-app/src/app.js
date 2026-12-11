@@ -694,7 +694,7 @@ function cardTipHtml(c, overrideCost) {
   let html = '<div class="tt"><span class="' + rc + '">' + esc(c.name) + "</span>" + upgBadge(c) +
     (costStr ? " · " + costStr + starStr : "") +
     " · " + esc(rarityCn(c.rarity)) + "/" + esc(TYPE_CN[c.type] || c.type) + "</div>" +
-    '<div class="td">' + esc(fillVars(c.description, c.stats)) + "</div>";
+    '<div class="td">' + esc(fillVars(c.description, c.stats, { upgraded: c.upgraded })) + "</div>";
   const extras = [];
   if (c.replay_count > 0) extras.push('<span class="c">重放×' + (c.replay_count + 1) + "（本牌将额外打出 " + c.replay_count + " 次）</span>");
   if (c.enchantment) {
@@ -814,15 +814,30 @@ function fillVars(text, vars, ctx) {
   const lower = {};
   if (vars) Object.keys(vars).forEach((k) => { lower[k.toLowerCase()] = vars[k]; });
   const getVal = (k) => {
+    if (!k) return undefined;
     if (vars && vars[k] != null) return vars[k];
     const lk = k.toLowerCase();
-    return lower[lk] != null ? lower[lk] : undefined;
+    if (lower[lk] != null) return lower[lk];
+    const dot = k.indexOf(".");
+    if (dot > 0) {
+      const base = k.slice(0, dot);
+      if (vars && vars[base] != null) return vars[base];
+      const lb = base.toLowerCase();
+      if (lower[lb] != null) return lower[lb];
+    }
+    return undefined;
   };
   const isUpgraded = Boolean(ctx?.upgraded);
   const inCombat = ctx?.inCombat != null ? Boolean(ctx.inCombat) : (S.st?.decision === "combat_play");
+  const fmtPlain = (v) => (typeof v === "number" ? String(Math.trunc(v)) : String(v));
+  const isTruthy = (v) => {
+    if (v === undefined || v === null || v === false || v === "" || v === 0) return false;
+    if (typeof v === "string" && (v === "0" || v.toLowerCase() === "false")) return false;
+    return true;
+  };
 
-  function evalTpl(s, depth = 0) {
-    if (depth > 6 || !s || !s.includes("{")) return s;
+  function evalTpl(s, depth = 0, scopeVal = undefined) {
+    if (depth > 8 || !s || !s.includes("{")) return s;
     let out = "";
     let i = 0;
     while (i < s.length) {
@@ -840,46 +855,64 @@ function fillVars(text, vars, ctx) {
       const colon = inner.indexOf(":");
       const key = colon < 0 ? inner : inner.slice(0, colon);
       const fmt = colon < 0 ? "" : inner.slice(colon + 1);
-      const val = getVal(key);
+      let val = key === "" ? scopeVal : getVal(key);
 
       if (key === "IfUpgraded") {
         const body = fmt.startsWith("show:") ? fmt.slice(5) : fmt;
         const br = splitTopPipe(body);
-        out += evalTpl(isUpgraded ? (br[0] || "") : (br[1] || ""), depth + 1);
+        out += evalTpl(isUpgraded ? (br[0] || "") : (br[1] || ""), depth + 1, isUpgraded);
       } else if (key === "InCombat") {
         const body = fmt.startsWith("show:") ? fmt.slice(5) : fmt;
         const br = splitTopPipe(body);
-        out += evalTpl(inCombat ? (br[0] || "") : (br[1] || ""), depth + 1);
+        out += evalTpl(inCombat ? (br[0] || "") : (br[1] || ""), depth + 1, inCombat);
+      } else if (fmt.startsWith("show:")) {
+        const br = splitTopPipe(fmt.slice(5));
+        out += evalTpl(isTruthy(val) ? (br[0] || "") : (br[1] || ""), depth + 1, val);
       } else if (fmt.startsWith("plural:")) {
         const br = splitTopPipe(fmt.slice(7));
-        const pick = (Number(val) === 1 ? (br[0] || "") : (br[1] ?? br[0] ?? ""))
-          .replace(/\{\}/g, val != null ? String(val) : "");
-        out += evalTpl(pick, depth + 1);
+        const pick = Number(val) === 1 ? (br[0] || "") : (br[1] ?? br[0] ?? "");
+        out += evalTpl(pick, depth + 1, val);
       } else if (fmt.startsWith("choose(")) {
         const m = fmt.match(/^choose\(([^)]*)\):(.*)$/s);
         if (m) {
           const keys = m[1].split("|");
           const br = splitTopPipe(m[2]);
-          const idx = val != null ? keys.findIndex((k) => String(val).toLowerCase() === k.toLowerCase()) : -1;
+          const vStr = val != null ? (typeof val === "number" ? String(Math.trunc(val)) : String(val)) : "";
+          const idx = val != null ? keys.findIndex((k) => vStr.toLowerCase() === k.toLowerCase()) : -1;
           const pick = idx >= 0 ? (br[idx] || "") : (br[keys.length] ?? br[br.length - 1] ?? "");
-          out += evalTpl(pick, depth + 1);
+          out += evalTpl(pick, depth + 1, val);
         } else {
-          out += val != null ? String(val) : s.slice(open, j);
+          out += val != null ? fmtPlain(val) : s.slice(open, j);
         }
       } else if (fmt.startsWith("cond:")) {
         const br = splitTopPipe(fmt.slice(5));
-        const truthy = Boolean(val) && Number(val) !== 0;
-        out += evalTpl(truthy ? (br[0] || "") : (br[1] || ""), depth + 1);
+        out += evalTpl(isTruthy(val) ? (br[0] || "") : (br[1] || ""), depth + 1, val);
       } else if (fmt.startsWith("energyIcons")) {
         const em = fmt.match(/energyIcons\((\d+)\)/);
-        const cnt = val != null ? val : (em ? em[1] : null);
+        const cnt = val != null ? Math.trunc(Number(val)) : (em ? em[1] : null);
         out += cnt != null ? cnt + "点能量" : "能量";
       } else if (fmt.startsWith("starIcons")) {
         const sm = fmt.match(/starIcons\((\d+)\)/);
-        const cnt = val != null ? val : (sm ? sm[1] : null);
+        const cnt = val != null ? Math.trunc(Number(val)) : (sm ? sm[1] : null);
         out += cnt != null ? cnt + "★" : "★";
+      } else if (fmt.startsWith("percentLess")) {
+        out += val != null ? String(Math.round((1 - Number(val)) * 100)) : s.slice(open, j);
+      } else if (fmt.startsWith("percentMore")) {
+        out += val != null ? String(Math.round((Number(val) - 1) * 100)) : s.slice(open, j);
+      } else if (fmt.startsWith("abs")) {
+        out += val != null ? String(Math.abs(Math.trunc(Number(val)))) : s.slice(open, j);
+      } else if (fmt.startsWith("diff") || fmt.startsWith("inverseDiff")) {
+        out += val != null ? fmtPlain(val) : s.slice(open, j);
+      } else if (fmt && splitTopPipe(fmt).length > 1) {
+        if (val === undefined) {
+          if (key === "IsMultiplayer") val = false;
+          else if (key === "OnPlayer") val = true;
+          else if (key === "IsTargeting") val = inCombat;
+        }
+        const br = splitTopPipe(fmt);
+        out += evalTpl(isTruthy(val) ? (br[0] || "") : (br[1] || ""), depth + 1, val);
       } else if (val != null) {
-        out += String(val);
+        out += fmtPlain(val);
       } else {
         out += s.slice(open, j);
       }
@@ -1595,7 +1628,7 @@ function renderShop(st) {
       addShopRow(
         { kind: "buy_card", index: c.index, label: c.name },
         nh, c.cost, c.is_stocked,
-        esc(fillVars(c.description, c.stats)),
+        esc(fillVars(c.description, c.stats, { upgraded: c.upgraded })),
         cardTipHtml(c, c.card_cost),
         sale
       );
@@ -1793,10 +1826,11 @@ function renderOptions(st, kind) {
       desc = esc(fillVars(o.description, o.vars || o.stats, { upgraded: o.upgraded }) || "");
     } else {
       const lockBadge = isLocked ? ' <span class="r">[已锁定]</span>' : "";
-      nameHtml = "<span>" + esc(o.title || o.name || o.label || NODE_NAME[o.type] || o.type || ("option " + i)) + "</span>" + lockBadge;
+      const optTitle = fillVars(o.title || o.name || o.label || NODE_NAME[o.type] || o.type || ("option " + i), o.vars || o.stats);
+      nameHtml = "<span>" + esc(optTitle) + "</span>" + lockBadge;
       desc = esc(fillVars(o.description, o.vars || o.stats) || (o.cost != null ? o.cost + " 费" : "") || "");
       if (st.decision === "event_choice") {
-        const evTip = '<div class="tt">' + esc(o.title || o.name || ("选项 " + (i + 1))) + (isLocked ? " [已锁定]" : "") +
+        const evTip = '<div class="tt">' + esc(optTitle || ("选项 " + (i + 1))) + (isLocked ? " [已锁定]" : "") +
           '</div><div class="td">' + esc(fillVars(o.description, o.vars || o.stats) || "") + "</div>";
         el.setAttribute("data-tip", evTip);
         el.dataset.peekEvent = String(o.index != null ? o.index : i);
@@ -1951,7 +1985,7 @@ async function apply(st) {
     S.phase = "event";
     line("event", "<b>" + esc(st.event_name || "event") + "</b> · " + ((st.options || []).length) + " options", "t-io");
     if (st.description) {
-      line("event", '<span class="event-desc">' + esc(stripRich(st.description)) + "</span>", "t-io");
+      line("event", '<span class="event-desc">' + esc(fillVars(st.description, st.event_vars || st.options?.[0]?.vars)) + "</span>", "t-io");
     }
     renderOptions(st, "event");
     markCurViewSince(viewAnchor);
@@ -3305,7 +3339,7 @@ function formatPeekSectionsHtml(sections) {
           .map((k) => kwTitle(k));
         const meta = [costTxt, st, ...kws].filter(Boolean).join("·");
         const head = cardNameHtml(c) + (meta ? '<span class="dim">(' + esc(meta) + ")</span>" : "") + cardTagsHtml(c);
-        const rawDesc = c.description ? fillVars(c.description, c.stats) : "";
+        const rawDesc = c.description ? fillVars(c.description, c.stats, { upgraded: c.upgraded }) : "";
         let descLine = rawDesc;
         if (!descLine && Array.isArray(c.keywords) && c.keywords.length) {
           descLine = c.keywords.map((k) => {
@@ -3344,7 +3378,7 @@ function formatPeekSectionsHtml(sections) {
     } else if (sec.kind === "tips" && sec.tips?.length) {
       body = sec.tips.map((t) =>
         '<span class="y">' + esc(t.title || "") + "</span>" +
-        (t.description ? '\n<span class="td">' + esc(stripRich(t.description)) + "</span>" : "")
+        (t.description ? '\n<span class="td">' + esc(fillVars(t.description, t.vars)) + "</span>" : "")
       ).join("\n");
     }
     if (!body) return "";
@@ -3477,7 +3511,7 @@ document.addEventListener("mouseover", (e) => {
         const lbl = r.selected && r.selected[idx] ? "已勾选变化结果" : "若作为下一张变化";
         tip.innerHTML = freshBase + '<div class="tp"><div class="tp-lbl">RNG 预测 · ' + lbl + "</div><div>" +
           cardNameHtml(tr) + '<span class="dim"> · ' + cardCostText(tr) + (st ? " · " + esc(st) : "") +
-          '</span><div class="td">' + esc(fillVars(tr.description, tr.stats)) + "</div></div></div>";
+          '</span><div class="td">' + esc(fillVars(tr.description, tr.stats, { upgraded: tr.upgraded })) + "</div></div></div>";
         positionTip(el);
       }
     }

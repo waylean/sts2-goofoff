@@ -284,6 +284,7 @@ public class RunSimulator
                 CleanUp();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
+            SyncLocManagerLanguage(lang);
 
             var characters = ModelDb.AllCharacters.Select(c =>
             {
@@ -291,7 +292,7 @@ public class RunSimulator
                 var relics = (c.StartingRelics ?? Enumerable.Empty<RelicModel>()).Select(r =>
                 {
                     var vars = new Dictionary<string, object?>();
-                    try { foreach (var dv in r.DynamicVars.Values) vars[dv.Name] = (int)dv.BaseValue; } catch { }
+                    try { foreach (var dv in r.DynamicVars.Values) vars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
                     return new Dictionary<string, object?>
                     {
                         ["id"] = r.Id.Entry,
@@ -443,6 +444,7 @@ public class RunSimulator
                 CleanUp();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
+            SyncLocManagerLanguage(lang);
 
             var player = CreatePlayer(character);
             if (player == null)
@@ -805,13 +807,45 @@ public class RunSimulator
         }
     }
 
+    private static object? ExportDynamicVarValue(MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar dv, bool usePreview = false)
+    {
+        if (dv is MegaCrit.Sts2.Core.Localization.DynamicVars.StringVar sv)
+            return sv.StringValue ?? "";
+        if (dv is MegaCrit.Sts2.Core.Localization.DynamicVars.BoolVar bv)
+            return bv.BoolVal;
+        var dec = usePreview ? dv.PreviewValue : dv.BaseValue;
+        if (dec == Math.Truncate(dec))
+            return (int)dec;
+        return (double)dec;
+    }
+
+    private void MergeLocVars(Dictionary<string, object?> dst, IReadOnlyDictionary<string, object>? locVars)
+    {
+        if (locVars == null) return;
+        foreach (var kv in locVars)
+        {
+            if (kv.Value == null) continue;
+            if (kv.Value is MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar dv)
+                dst[kv.Key] = ExportDynamicVarValue(dv);
+            else if (kv.Value is LocString ls)
+            {
+                var tr = _loc.Bilingual(ls.LocTable, ls.LocEntryKey);
+                dst[kv.Key] = (!string.IsNullOrEmpty(tr) && tr != ls.LocEntryKey) ? tr : ls.GetFormattedText();
+            }
+            else if (kv.Value is bool or int or long or double or float or decimal or string)
+                dst[kv.Key] = kv.Value is decimal d ? (d == Math.Truncate(d) ? (object)(int)d : (double)d) : kv.Value;
+            else
+                dst[kv.Key] = kv.Value.ToString();
+        }
+    }
+
     private Dictionary<string, object?> ExportCardPreview(CardModel c, bool usePreview = true)
     {
         var stats = new Dictionary<string, object?>();
         try
         {
             foreach (var dv in c.DynamicVars.Values)
-                stats[dv.Name.ToLowerInvariant()] = (int)(usePreview ? dv.PreviewValue : dv.BaseValue);
+                stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv, usePreview);
         }
         catch { }
         var kws = c.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
@@ -1225,7 +1259,7 @@ public class RunSimulator
         catch (Exception ex) { return ErrorWithTrace("PeekTransform failed", ex); }
     }
 
-    private RelicModel? PeekGrabBagFront(Player player, MegaCrit.Sts2.Core.Entities.Relics.RelicRarity rarity, HashSet<string>? excludeIds = null)
+    private RelicModel? PeekGrabBagFront(Player player, MegaCrit.Sts2.Core.Entities.Relics.RelicRarity rarity, HashSet<string>? excludeIds = null, Func<RelicModel, bool>? filter = null)
     {
         try
         {
@@ -1237,6 +1271,7 @@ public class RunSimulator
                 foreach (var r in list)
                 {
                     if (excludeIds != null && excludeIds.Contains(r.Id.Entry)) continue;
+                    if (filter != null && !filter(r)) continue;
                     try { if (r.IsAllowed(_runState!)) return r; }
                     catch { return r; }
                 }
@@ -1249,7 +1284,7 @@ public class RunSimulator
     private Dictionary<string, object?> ExportRelicPreview(RelicModel r)
     {
         var vars = new Dictionary<string, object?>();
-        try { foreach (var dv in r.DynamicVars.Values) vars[dv.Name] = (int)dv.BaseValue; } catch { }
+        try { foreach (var dv in r.DynamicVars.Values) vars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
         return new Dictionary<string, object?>
         {
             ["id"] = r.Id.Entry,
@@ -1263,7 +1298,7 @@ public class RunSimulator
     private Dictionary<string, object?> ExportPotionPreview(PotionModel gp)
     {
         var vars = new Dictionary<string, object?>();
-        try { foreach (var dv in gp.DynamicVars.Values) vars[dv.Name] = (int)dv.BaseValue; } catch { }
+        try { foreach (var dv in gp.DynamicVars.Values) vars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
         return new Dictionary<string, object?>
         {
             ["id"] = gp.Id.Entry,
@@ -1324,6 +1359,10 @@ public class RunSimulator
                     {
                         if (!seenRelics.Add(rm.Id.Entry)) continue;
                         relics.Add(ExportRelicPreview(rm));
+                        if (rm is SwordOfStone && seenRelics.Add("SWORD_OF_JADE"))
+                        {
+                            try { relics.Add(ExportRelicPreview(ModelDb.Relic<SwordOfJade>())); } catch { }
+                        }
                     }
                     else if (ht.CanonicalModel is EnchantmentModel em)
                     {
@@ -1332,7 +1371,9 @@ public class RunSimulator
                         var d = _loc.Bilingual("enchantments", em.Id.Entry + ".description");
                         if (string.IsNullOrEmpty(t) || t == em.Id.Entry + ".title") t = ht.Title ?? em.Id.Entry;
                         if (string.IsNullOrEmpty(d) || d == em.Id.Entry + ".description") d = ht.Description ?? "";
-                        extraTips.Add(new Dictionary<string, object?> { ["title"] = "附魔「" + t + "」", ["description"] = d });
+                        var evars = new Dictionary<string, object?>();
+                        try { foreach (var dv in em.DynamicVars.Values) evars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
+                        extraTips.Add(new Dictionary<string, object?> { ["title"] = "附魔「" + t + "」", ["description"] = d, ["vars"] = evars.Count > 0 ? evars : null });
                     }
                     else if (ht.CanonicalModel is AfflictionModel am)
                     {
@@ -1341,7 +1382,8 @@ public class RunSimulator
                         var d = _loc.Bilingual("afflictions", am.Id.Entry + ".description");
                         if (string.IsNullOrEmpty(t) || t == am.Id.Entry + ".title") t = ht.Title ?? am.Id.Entry;
                         if (string.IsNullOrEmpty(d) || d == am.Id.Entry + ".description") d = ht.Description ?? "";
-                        extraTips.Add(new Dictionary<string, object?> { ["title"] = "折磨「" + t + "」", ["description"] = d });
+                        var avars = new Dictionary<string, object?> { ["Amount"] = am.Amount };
+                        extraTips.Add(new Dictionary<string, object?> { ["title"] = "折磨「" + t + "」", ["description"] = d, ["vars"] = avars });
                     }
                     else if (!string.IsNullOrEmpty(ht.Id) && ht.Id.StartsWith("LocString with Title=", StringComparison.Ordinal))
                     {
@@ -2101,6 +2143,141 @@ public class RunSimulator
                 }
             }
 
+            // 0.5 特殊池事件精确预测（垃圾堆、玩偶室、旺购百货、战史学家付袭等）
+            if (!relicHandled && !opt.IsLocked && ev != null)
+            {
+                var tk = opt.TextKey ?? "";
+                if (ev is TrashHeap && ev.Rng != null)
+                {
+                    var rngCopy = new Rng(ev.Rng.ToSerializable());
+                    if (tk.EndsWith(".DIVE_IN", StringComparison.Ordinal))
+                    {
+                        var pool = new RelicModel[] {
+                            ModelDb.Relic<DarkstonePeriapt>(),
+                            ModelDb.Relic<DreamCatcher>(),
+                            ModelDb.Relic<HandDrill>(),
+                            ModelDb.Relic<MawBank>(),
+                            ModelDb.Relic<TheBoot>(),
+                        };
+                        var picked = rngCopy.NextItem(pool);
+                        if (picked != null)
+                        {
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "relics",
+                                ["label"] = "预计获得旧日遗物",
+                                ["relics"] = new List<Dictionary<string, object?>> { ExportRelicPreview(picked) },
+                            });
+                            relicHandled = true;
+                        }
+                    }
+                    else if (tk.EndsWith(".GRAB", StringComparison.Ordinal))
+                    {
+                        var pool = new CardModel[] {
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Caltrops>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Clash>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Distraction>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.DualWield>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Entrench>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.HelloWorld>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Outmaneuver>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Rebound>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.RipAndTear>(),
+                            ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Stack>(),
+                        };
+                        var picked = rngCopy.NextItem(pool);
+                        if (picked != null)
+                        {
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "cards",
+                                ["label"] = "预计获得旧日卡牌",
+                                ["cards"] = new List<Dictionary<string, object?>> { ExportCardPreview(picked, false) },
+                            });
+                            relicHandled = true;
+                        }
+                    }
+                }
+                else if (ev is DollRoom && ev.Rng != null)
+                {
+                    var dolls = new RelicModel[] {
+                        ModelDb.Relic<DaughterOfTheWind>(),
+                        ModelDb.Relic<MrStruggles>(),
+                        ModelDb.Relic<BingBong>(),
+                    };
+                    var rngCopy = new Rng(ev.Rng.ToSerializable());
+                    if (tk.EndsWith(".RANDOM", StringComparison.Ordinal))
+                    {
+                        var picked = rngCopy.NextItem(dolls);
+                        if (picked != null)
+                        {
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "relics",
+                                ["label"] = "预计随机获得玩偶遗物",
+                                ["relics"] = new List<Dictionary<string, object?>> { ExportRelicPreview(picked) },
+                            });
+                            relicHandled = true;
+                        }
+                    }
+                    else if (tk.EndsWith(".TAKE_SOME_TIME", StringComparison.Ordinal))
+                    {
+                        var picked = dolls.ToList().StableShuffle(rngCopy).Take(2).Select(ExportRelicPreview).ToList();
+                        sections.Add(new Dictionary<string, object?>
+                        {
+                            ["kind"] = "relics",
+                            ["label"] = "预计供2选1的玩偶遗物",
+                            ["relics"] = picked,
+                        });
+                        relicHandled = true;
+                    }
+                    else if (tk.EndsWith(".EXAMINE", StringComparison.Ordinal))
+                    {
+                        sections.Add(new Dictionary<string, object?>
+                        {
+                            ["kind"] = "relics",
+                            ["source"] = "info",
+                            ["label"] = "可供3选1的全部玩偶遗物",
+                            ["relics"] = dolls.Select(ExportRelicPreview).ToList(),
+                        });
+                        relicHandled = true;
+                    }
+                }
+                else if (ev is WelcomeToWongos)
+                {
+                    if (tk.EndsWith(".BARGAIN_BIN", StringComparison.Ordinal))
+                    {
+                        var r = PeekGrabBagFront(player, MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Common, null, x => x.IsAllowedInShops);
+                        if (r != null)
+                        {
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "relics",
+                                ["label"] = "预计获得商店普通遗物",
+                                ["relics"] = new List<Dictionary<string, object?>> { ExportRelicPreview(r) },
+                            });
+                            relicHandled = true;
+                        }
+                    }
+                    else if (tk.EndsWith(".MYSTERY_BOX", StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            var ticket = ModelDb.Relic<WongosMysteryTicket>();
+                            sections.Add(new Dictionary<string, object?>
+                            {
+                                ["kind"] = "relics",
+                                ["source"] = "info",
+                                ["label"] = "关联遗物详情",
+                                ["relics"] = new List<Dictionary<string, object?>> { ExportRelicPreview(ticket) },
+                            });
+                            relicHandled = true;
+                        }
+                        catch { }
+                    }
+                }
+            }
+
             int GetOptionIntVar(string key, int fallback = 0)
             {
                 try
@@ -2161,18 +2338,24 @@ public class RunSimulator
                 }
             }
 
-            // 2. 随机遗物预览（排除固定遗物 HoverTip 及延迟触发遗物如熔岩石，支持多件遗物）
+            // 2. 随机遗物预览（排除固定遗物 HoverTip 及延迟触发遗物如熔岩石，支持多件遗物，并按事件精确区分 ev.Rng 与 Rewards RNG）
+            bool hasGainRelicWord = text.Contains("获得") || text.Contains("获取") || text.Contains("随机") ||
+                text.Contains("Obtain", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("Gain", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("Random", StringComparison.OrdinalIgnoreCase);
             if (!relicHandled &&
+                !opt.IsLocked &&
                 opt.Relic is not LavaRock &&
                 (text.Contains("遗物") || text.Contains("Relic", StringComparison.OrdinalIgnoreCase)) &&
-                !text.Contains("失去") && !text.Contains("Lose", StringComparison.OrdinalIgnoreCase) &&
+                hasGainRelicWord &&
                 (!hasFixedRelicTip || text.Contains("随机") || text.Contains("Random", StringComparison.OrdinalIgnoreCase)))
             {
                 int relicCount = GetOptionIntVar("Relics", 0);
                 if (relicCount <= 0)
                 {
                     if (text.Contains("3件") || text.Contains("3个") || text.Contains("三件") || text.Contains("三个")) relicCount = 3;
-                    else if (text.Contains("2件") || text.Contains("2个") || text.Contains("两件") || text.Contains("两个")) relicCount = 2;
+                    else if (text.Contains("2件") || text.Contains("2个") || text.Contains("两件") || text.Contains("两个") ||
+                             text.Contains("2 random", StringComparison.OrdinalIgnoreCase)) relicCount = 2;
                     else relicCount = 1;
                 }
                 relicCount = Math.Max(1, Math.Min(5, relicCount));
@@ -2187,34 +2370,32 @@ public class RunSimulator
                 else if (text.Contains("商店") || text.Contains("Shop", StringComparison.OrdinalIgnoreCase))
                     fixedRarity = MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Shop;
 
-                bool shouldPredictRelic = fixedRarity.HasValue || relicCount > 1 ||
-                    text.Contains("随机") || text.Contains("Random", StringComparison.OrdinalIgnoreCase) ||
-                    text.Contains("获得") || text.Contains("Obtain", StringComparison.OrdinalIgnoreCase);
+                bool usesEventRng = ev is ThisOrThat or Trial or WaterfallOfObviousSecrets or RoundTeaParty
+                    or BattlewornDummy or LuminousChoir or UnrestSite or RanwidTheElder;
 
-                if (shouldPredictRelic)
+                var relics = new List<Dictionary<string, object?>>();
+                var excludeIds = new HashSet<string>();
+                var rwRng = (usesEventRng && ev?.Rng != null)
+                    ? new Rng(ev.Rng.ToSerializable())
+                    : new Rng(player.PlayerRng.Rewards.ToSerializable());
+                for (int ri = 0; ri < relicCount; ri++)
                 {
-                    var relics = new List<Dictionary<string, object?>>();
-                    var excludeIds = new HashSet<string>();
-                    var rwRng = new Rng(player.PlayerRng.Rewards.ToSerializable());
-                    for (int ri = 0; ri < relicCount; ri++)
+                    var rar = fixedRarity ?? RelicFactory.RollRarity(rwRng);
+                    var r = PeekGrabBagFront(player, rar, excludeIds);
+                    if (r != null)
                     {
-                        var rar = fixedRarity ?? RelicFactory.RollRarity(rwRng);
-                        var r = PeekGrabBagFront(player, rar, excludeIds);
-                        if (r != null)
-                        {
-                            excludeIds.Add(r.Id.Entry);
-                            relics.Add(ExportRelicPreview(r));
-                        }
+                        excludeIds.Add(r.Id.Entry);
+                        relics.Add(ExportRelicPreview(r));
                     }
-                    if (relics.Count > 0)
+                }
+                if (relics.Count > 0)
+                {
+                    sections.Add(new Dictionary<string, object?>
                     {
-                        sections.Add(new Dictionary<string, object?>
-                        {
-                            ["kind"] = "relics",
-                            ["label"] = relics.Count > 1 ? $"预计依次获得 {relics.Count} 件遗物" : "遗物池队首预测",
-                            ["relics"] = relics,
-                        });
-                    }
+                        ["kind"] = "relics",
+                        ["label"] = relics.Count > 1 ? $"预计依次获得 {relics.Count} 件遗物" : "遗物池队首预测",
+                        ["relics"] = relics,
+                    });
                 }
             }
 
@@ -2305,6 +2486,7 @@ public class RunSimulator
                 CleanUp();
             _loc.Lang = lang;
             EnsureModelDbInitialized();
+            SyncLocManagerLanguage(lang);
 
             Log("Loading save file...");
 
@@ -3969,7 +4151,7 @@ public class RunSimulator
                 ["cards"] = bundle.Select(card =>
                 {
                     var stats = new Dictionary<string, object?>();
-                    try { foreach (var dv in card.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
+                    try { foreach (var dv in card.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv); } catch { }
                     var bkws = card.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
                     var bcard = new Dictionary<string, object?>
                     {
@@ -4005,7 +4187,7 @@ public class RunSimulator
             var cards = rewardCards.Select((cr, i) =>
             {
                 var stats = new Dictionary<string, object?>();
-                try { foreach (var dv in cr.Card.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
+                try { foreach (var dv in cr.Card.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv); } catch { }
                 var rrkws = cr.Card.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
                 var rcard = new Dictionary<string, object?>
                 {
@@ -4048,7 +4230,7 @@ public class RunSimulator
             var opts = _cardSelector.PendingOptions.Select((card, i) =>
             {
                 var stats = new Dictionary<string, object?>();
-                try { foreach (var dv in card.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
+                try { foreach (var dv in card.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv); } catch { }
                 var selkws = card.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
                 var afterTransform = PredictSingleTransform(card, new Rng(baseTransformRng));
                 var scard = new Dictionary<string, object?>
@@ -4350,7 +4532,7 @@ public class RunSimulator
                     c.CurrentTarget, c.DynamicVars);
                 foreach (var dv in c.DynamicVars.Values)
                 {
-                    stats[dv.Name.ToLowerInvariant()] = (int)dv.PreviewValue;
+                    stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv, true);
                 }
                 // Restore the live card to base state. UpdateDynamicVarPreview mutates the
                 // card's preview (and for self-cost cards like Momentum Strike, leaving it in
@@ -4882,7 +5064,7 @@ public class RunSimulator
             cards = _pendingCardReward.Cards.Select((c, i) =>
             {
                 var stats = new Dictionary<string, object?>();
-                try { foreach (var dv in c.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
+                try { foreach (var dv in c.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv); } catch { }
                 var crkws = c.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
                 var crcard = new Dictionary<string, object?>
                 {
@@ -5049,21 +5231,45 @@ public class RunSimulator
                         optDesc = rd;
                 }
 
-                // Extract vars: try event's own DynamicVars first, then relic
+                // Extract vars: event DynamicVars + option Title/Description Variables + relic DynamicVars
                 Dictionary<string, object?>? optVars = null;
                 try
                 {
-                    // Event's DynamicVars (covers Gold, HpLoss, Heal, etc.)
+                    // Event's DynamicVars (covers Gold, HpLoss, Heal, StringVars like Relic/Curse/Enchantment, etc.)
                     if (localEvent.DynamicVars?.Values != null)
                     {
                         optVars = new Dictionary<string, object?>();
                         foreach (var dv in localEvent.DynamicVars.Values)
-                            optVars[dv.Name] = (int)dv.BaseValue;
+                            optVars[dv.Name] = ExportDynamicVarValue(dv);
                     }
                 }
                 catch { }
-                // Also try relic vars (for Neow options)
-                if (opt.TextKey != null)
+                try
+                {
+                    if (opt.Title?.Variables != null && opt.Title.Variables.Count > 0)
+                    {
+                        optVars ??= new Dictionary<string, object?>();
+                        MergeLocVars(optVars, opt.Title.Variables);
+                    }
+                    if (opt.Description?.Variables != null && opt.Description.Variables.Count > 0)
+                    {
+                        optVars ??= new Dictionary<string, object?>();
+                        MergeLocVars(optVars, opt.Description.Variables);
+                    }
+                }
+                catch { }
+                // Also try attached opt.Relic vars or Neow relic vars
+                if (opt.Relic != null)
+                {
+                    try
+                    {
+                        optVars ??= new Dictionary<string, object?>();
+                        foreach (var dv in opt.Relic.DynamicVars.Values)
+                            optVars[dv.Name] = ExportDynamicVarValue(dv);
+                    }
+                    catch { }
+                }
+                else if (opt.TextKey != null)
                 {
                     try
                     {
@@ -5075,7 +5281,7 @@ public class RunSimulator
                             optVars ??= new Dictionary<string, object?>();
                             var mutable = relicModel.ToMutable();
                             foreach (var dv in mutable.DynamicVars.Values)
-                                optVars[dv.Name] = (int)dv.BaseValue;
+                                optVars[dv.Name] = ExportDynamicVarValue(dv);
                         }
                     }
                     catch { }
@@ -5123,6 +5329,19 @@ public class RunSimulator
                 eventDesc = d;
         }
 
+        // Collect top-level event_vars for rendering event narrative description
+        Dictionary<string, object?>? eventVars = null;
+        try
+        {
+            eventVars = new Dictionary<string, object?>();
+            if (localEvent.DynamicVars?.Values != null)
+                foreach (var dv in localEvent.DynamicVars.Values)
+                    eventVars[dv.Name] = ExportDynamicVarValue(dv);
+            if (localEvent.Description?.Variables != null)
+                MergeLocVars(eventVars, localEvent.Description.Variables);
+        }
+        catch { }
+
         return new Dictionary<string, object?>
         {
             ["type"] = "decision",
@@ -5130,6 +5349,7 @@ public class RunSimulator
             ["context"] = RunContext(),
             ["event_name"] = eventName,
             ["description"] = eventDesc,
+            ["event_vars"] = eventVars?.Count > 0 ? eventVars : null,
             ["options"] = options,
             ["player"] = PlayerSummary(_runState!.Players[0]),
         };
@@ -5231,7 +5451,7 @@ public class RunSimulator
                             fresh.FinalizeUpgradeInternal();
                         }
                         foreach (var dv in fresh.DynamicVars.Values)
-                            stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue;
+                            stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv);
                     }
                 }
                 catch { }
@@ -5260,7 +5480,7 @@ public class RunSimulator
         var relics = inv.RelicEntries.Select((e, i) =>
         {
             var rVars = new Dictionary<string, object?>();
-            try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) rVars[dv.Name] = (int)dv.BaseValue; } catch { }
+            try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) rVars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
             return new Dictionary<string, object?>
             {
                 ["index"] = i,
@@ -5275,7 +5495,7 @@ public class RunSimulator
         var potions = inv.PotionEntries.Select((e, i) =>
         {
             var pVars = new Dictionary<string, object?>();
-            try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) pVars[dv.Name] = (int)dv.BaseValue; } catch { }
+            try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) pVars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
             return new Dictionary<string, object?>
             {
                 ["index"] = i,
@@ -5359,7 +5579,7 @@ public class RunSimulator
             .Select((e, i) =>
             {
                 var rVars = new Dictionary<string, object?>();
-                try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) rVars[dv.Name] = (int)dv.BaseValue; } catch { }
+                try { if (e.Model != null) foreach (var dv in e.Model.DynamicVars.Values) rVars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
                 return new Dictionary<string, object?>
                 {
                     ["index"] = i,
@@ -5701,7 +5921,7 @@ public class RunSimulator
             clone.FinalizeUpgradeInternal();
 
             var stats = new Dictionary<string, object?>();
-            try { foreach (var dv in clone.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
+            try { foreach (var dv in clone.DynamicVars.Values) stats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv); } catch { }
 
             // Compare keywords before/after upgrade
             var oldKws = card.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToHashSet() ?? new();
@@ -5733,7 +5953,7 @@ public class RunSimulator
             ["relics"] = player.Relics?.Select(r =>
             {
                 var vars = new Dictionary<string, object?>();
-                try { foreach (var dv in r.DynamicVars.Values) vars[dv.Name] = (int)dv.BaseValue; } catch { }
+                try { foreach (var dv in r.DynamicVars.Values) vars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
                 bool showCounter = false;
                 int? counter = null;
                 try
@@ -5759,7 +5979,7 @@ public class RunSimulator
             {
                 if (p == null) return null;
                 var pvars = new Dictionary<string, object?>();
-                try { foreach (var dv in p.DynamicVars.Values) pvars[dv.Name] = (int)dv.BaseValue; } catch { }
+                try { foreach (var dv in p.DynamicVars.Values) pvars[dv.Name] = ExportDynamicVarValue(dv); } catch { }
                 return new Dictionary<string, object?>
                 {
                     ["index"] = i,
@@ -5774,7 +5994,7 @@ public class RunSimulator
             ["deck"] = player.Deck?.Cards?.Where(c => c != null).Select(c =>
             {
                 var dstats = new Dictionary<string, object?>();
-                try { foreach (var dv in c.DynamicVars.Values) dstats[dv.Name.ToLowerInvariant()] = (int)dv.BaseValue; } catch { }
+                try { foreach (var dv in c.DynamicVars.Values) dstats[dv.Name.ToLowerInvariant()] = ExportDynamicVarValue(dv); } catch { }
                 var dkws = c.Keywords?.Where(k => k != CardKeyword.None).Select(k => k.ToString()).ToList();
                 var dcard = new Dictionary<string, object?>
                 {
@@ -6515,6 +6735,56 @@ public class RunSimulator
         }
     }
 
+    private static Dictionary<string, LocTable>? _engLocTables;
+    private static Dictionary<string, LocTable>? _zhsLocTables;
+
+    private static Dictionary<string, LocTable> LoadLocTablesFromDir(string dir, Dictionary<string, LocTable>? fallbacks = null)
+    {
+        var tables = new Dictionary<string, LocTable>();
+        if (!Directory.Exists(dir)) return tables;
+        foreach (var file in Directory.GetFiles(dir, "*.json"))
+        {
+            try
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                var data = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+                    File.ReadAllText(file));
+                if (data != null)
+                {
+                    LocTable? fb = null;
+                    fallbacks?.TryGetValue(name, out fb);
+                    tables[name] = new LocTable(name, data, fb);
+                }
+            }
+            catch { }
+        }
+        return tables;
+    }
+
+    private static void SyncLocManagerLanguage(string lang)
+    {
+        try
+        {
+            var inst = LocManager.Instance;
+            if (inst == null) return;
+            var isEn = string.Equals(lang, "en", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(lang, "eng", StringComparison.OrdinalIgnoreCase);
+            var target = (!isEn && _zhsLocTables != null && _zhsLocTables.Count > 0)
+                ? _zhsLocTables
+                : _engLocTables;
+            if (target != null && target.Count > 0)
+            {
+                var tablesField = typeof(LocManager).GetField("_tables",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                tablesField?.SetValue(inst, target);
+            }
+            var langProp = typeof(LocManager).GetProperty("Language",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+            try { langProp?.SetValue(inst, isEn ? "eng" : "zhs"); } catch { }
+        }
+        catch { }
+    }
+
     private static void InitLocManager()
     {
         // Create a LocManager instance with stub tables via reflection.
@@ -6530,31 +6800,22 @@ public class RunSimulator
             var instance = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(LocManager));
             instanceProp!.SetValue(null, instance);
 
-            // Load REAL localization data from localization_eng/ JSON files
+            // Load REAL localization data from localization_eng/ and localization_zhs/ JSON files
             var tablesField = typeof(LocManager).GetField("_tables",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            var tables = new Dictionary<string, LocTable>();
-
-            var locDir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "localization_eng");
-            if (Directory.Exists(locDir))
+            var locRoot = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..");
+            var engDir = Path.Combine(locRoot, "localization_eng");
+            var zhsDir = Path.Combine(locRoot, "localization_zhs");
+            _engLocTables = LoadLocTablesFromDir(engDir);
+            _zhsLocTables = LoadLocTablesFromDir(zhsDir, _engLocTables);
+            var tables = _engLocTables.Count > 0 ? _engLocTables : new Dictionary<string, LocTable>();
+            if (tables.Count > 0)
             {
-                foreach (var file in Directory.GetFiles(locDir, "*.json"))
-                {
-                    try
-                    {
-                        var name = Path.GetFileNameWithoutExtension(file);
-                        var data = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
-                            File.ReadAllText(file));
-                        if (data != null)
-                            tables[name] = new LocTable(name, data);
-                    }
-                    catch { }
-                }
-                Console.Error.WriteLine($"[INFO] Loaded {tables.Count} localization tables from {locDir}");
+                Console.Error.WriteLine($"[INFO] Loaded {_engLocTables.Count} eng + {_zhsLocTables.Count} zhs localization tables");
             }
             else
             {
-                Console.Error.WriteLine($"[WARN] Localization dir not found: {locDir}");
+                Console.Error.WriteLine($"[WARN] Localization dir not found: {engDir}");
                 // Fallback: empty tables
                 var tableNames = new[] {
                     "achievements","acts","afflictions","ancients","ascension",
@@ -6570,6 +6831,7 @@ public class RunSimulator
                 };
                 foreach (var name in tableNames)
                     tables[name] = new LocTable(name, new Dictionary<string, string>());
+                _engLocTables = tables;
             }
             tablesField!.SetValue(instance, tables);
 
@@ -6877,10 +7139,26 @@ public class RunSimulator
             RunSimulator.HeadlessCardSelector.CapturedPromptLoc = new LocString("gameplay_ui", "CHOOSE_CARD_UPGRADE_HEADER");
         }
 
+        private static readonly System.Reflection.FieldInfo? LocTableTranslationsField =
+            typeof(LocTable).GetField("_translations", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        private static readonly System.Reflection.FieldInfo? LocTableFallbackField =
+            typeof(LocTable).GetField("_fallback", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
         public static bool GetRawTextPrefix(LocTable __instance, string key, ref string __result)
         {
-            // Return key as fallback "translation"
-            __result = key;
+            // Look up real localized translation directly (LocTable.HasEntry is patched to true, so bypass it)
+            var cur = __instance;
+            while (cur != null && !string.IsNullOrEmpty(key))
+            {
+                if (LocTableTranslationsField?.GetValue(cur) is Dictionary<string, string> dict &&
+                    dict.TryGetValue(key, out var val))
+                {
+                    __result = val;
+                    return false;
+                }
+                cur = LocTableFallbackField?.GetValue(cur) as LocTable;
+            }
+            __result = key ?? "";
             return false;
         }
 

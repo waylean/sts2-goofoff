@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="video-assets/00_banner.svg" alt="sts2-goofoff banner" width="920" />
+<img src="video-assets/00_banner_en.svg" alt="sts2-goofoff banner" width="920" />
 
 <br />
 
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Slay%20the%20Spire%202-v0.115.0%20EA-f97316?style=flat-square" alt="STS2 Version" />
   <img src="https://img.shields.io/badge/LLM%20Tokens-0%20Zero-22c55e?style=flat-square" alt="0 LLM Tokens" />
   <img src="https://img.shields.io/badge/Assets-0%20Copyrighted%20Files-38bdf8?style=flat-square" alt="Pure Converter" />
-  <img src="https://img.shields.io/badge/Parity%20Audit-62%2F62%20Events%20%7C%2085%2F85%20Combats-14b8a6?style=flat-square" alt="100% Parity Audit" />
+  <img src="https://img.shields.io/badge/Parity%20Audit-62%20Events%20%7C%2085%20Combats%20%7C%20314%20Relics-14b8a6?style=flat-square" alt="100% Parity Audit" />
   <img src="https://img.shields.io/badge/Agents-Antigravity%20%7C%20Claude%20Code%20%7C%20Codex%20%7C%20Cursor%20%7C%20DSH-a855f7?style=flat-square" alt="Multi-Agent" />
   <img src="https://img.shields.io/badge/License-MIT-eab308?style=flat-square" alt="MIT License" />
 </p>

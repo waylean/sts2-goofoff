@@ -81,7 +81,7 @@
 
   <!-- Panel Header -->
   <text class="lbl-ink" x="504" y="54">Build Trace</text>
-  <text class="val-muted" x="936" y="54" text-anchor="end">sts2 v0.114.0 EA</text>
+  <text class="val-muted" x="936" y="54" text-anchor="end">sts2 v0.115.0 EA</text>
   <line class="rule" x1="484" y1="68" x2="956" y2="68"/>
 
   <!-- Instrument Tab Strip (4 equal cells, active cell tinted cool-soft) -->

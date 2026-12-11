@@ -1,0 +1,135 @@
+<!-- Hallmark · component: readme-hero-banner-en · genre: modern-minimal · theme: Console (3/3, seed sts2-goofoff-github-readme-hero-ca33·cc7230db·2026-12-10·r0) · console: graphite · v2.0.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 320" width="1000" height="320" role="img" aria-label="sts2-goofoff — Build Trace disguised Slay the Spire 2 bridge">
+  <style>
+    :root {
+      --color-paper: #121417;
+      --color-paper-2: #1a1d22;
+      --color-paper-3: #0c0e11;
+      --color-ink: #eff1f4;
+      --color-ink-2: #c9ced6;
+      --color-muted: #9ea5b0;
+      --color-rule: #2e323a;
+      --color-rule-2: #464c57;
+      --color-accent: #ebb354;
+      --color-accent-ink: #23190a;
+      --color-accent-soft: #372c18;
+      --color-cool: #7bb4e8;
+      --color-cool-soft: #1c2d3d;
+      --color-ok: #67c587;
+      --color-ok-soft: #18291e;
+      --color-bad: #e37466;
+      --color-bad-soft: #2c1918;
+      --font-display: "Host Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .ground { fill: var(--color-paper); stroke: var(--color-rule); stroke-width: 1; }
+    .panel { fill: var(--color-paper-2); stroke: var(--color-rule); stroke-width: 1; }
+    .deep { fill: var(--color-paper-3); }
+    .cool-fill { fill: var(--color-cool-soft); }
+    .accent-fill { fill: var(--color-accent); }
+    .rule { stroke: var(--color-rule); stroke-width: 1; }
+    .title { font-family: var(--font-display); font-size: 46px; font-weight: 500; fill: var(--color-ink); letter-spacing: -0.03em; }
+    .lede { font-family: var(--font-display); font-size: 16px; font-weight: 400; fill: var(--color-ink-2); }
+    .lbl { font-family: var(--font-display); font-size: 11px; font-weight: 500; fill: var(--color-muted); letter-spacing: 0.04em; }
+    .lbl-ink { font-family: var(--font-display); font-size: 13px; font-weight: 500; fill: var(--color-ink); }
+    .val-ink { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; fill: var(--color-ink); }
+    .val-muted { font-family: var(--font-mono); font-size: 12px; font-weight: 400; fill: var(--color-muted); }
+    .val-accent { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; fill: var(--color-accent); }
+    .val-cool { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; fill: var(--color-cool); }
+    .val-ok { font-family: var(--font-mono); font-size: 12px; font-weight: 500; fill: var(--color-ok); }
+    .val-bad { font-family: var(--font-mono); font-size: 12px; font-weight: 500; fill: var(--color-bad); }
+    .btn-txt { font-family: var(--font-display); font-size: 12.5px; font-weight: 600; fill: var(--color-accent-ink); }
+    .btn-ghost-txt { font-family: var(--font-display); font-size: 12.5px; font-weight: 500; fill: var(--color-ink-2); }
+  </style>
+
+  <!-- Graphite Ground -->
+  <rect class="ground" x="0.5" y="0.5" width="999" height="319" rx="10"/>
+
+  <!-- LEFT STAGE: Display Title + Lede + Spec Grid -->
+  <text class="title" x="44" y="84">sts2-goofoff</text>
+  <text class="lede" x="44" y="120">Play your Steam copy of Slay the Spire 2</text>
+  <text class="lede" x="44" y="144">disguised inside your AI IDE &amp; terminal.</text>
+
+  <!-- Action / Key Cue Pair -->
+  <rect class="accent-fill" x="44" y="160" width="164" height="32" rx="6"/>
+  <text class="btn-txt" x="126" y="181" text-anchor="middle">Esc 0.1s Boss Key</text>
+
+  <rect class="panel" x="218" y="160" width="164" height="32" rx="6"/>
+  <text class="btn-ghost-txt" x="300" y="181" text-anchor="middle">Local · 0 Tokens</text>
+
+  <!-- 2x2 Hairline Spec Record -->
+  <rect class="panel" x="44" y="206" width="400" height="88" rx="8"/>
+  <line class="rule" x1="244" y1="206" x2="244" y2="294"/>
+  <line class="rule" x1="44" y1="250" x2="444" y2="250"/>
+
+  <text class="lbl" x="58" y="223">SOURCE</text>
+  <text class="val-cool" x="58" y="241">Steam sts2.dll</text>
+
+  <text class="lbl" x="258" y="223">RNG PEEK</text>
+  <text class="val-accent" x="258" y="241">Hover Preview</text>
+
+  <text class="lbl" x="58" y="267">SURFACES</text>
+  <text class="val-ink" x="58" y="285">MCP / TUI / Web</text>
+
+  <text class="lbl" x="258" y="267">STEAM SYNC</text>
+  <text class="val-ok" x="258" y="285">Auto Fingerprint</text>
+
+  <!-- RIGHT STAGE: Console Audit-Trail Instrument Panel -->
+  <rect class="panel" x="484" y="26" width="472" height="268" rx="10"/>
+
+  <!-- Panel Header -->
+  <text class="lbl-ink" x="504" y="54">Build Trace</text>
+  <text class="val-muted" x="936" y="54" text-anchor="end">sts2 v0.115.0 EA</text>
+  <line class="rule" x1="484" y1="68" x2="956" y2="68"/>
+
+  <!-- Instrument Tab Strip -->
+  <rect class="cool-fill" x="485" y="69" width="117" height="28"/>
+  <line class="rule" x1="602" y1="68" x2="602" y2="97"/>
+  <line class="rule" x1="720" y1="68" x2="720" y2="97"/>
+  <line class="rule" x1="838" y1="68" x2="838" y2="97"/>
+  <line class="rule" x1="484" y1="97" x2="956" y2="97"/>
+
+  <text class="val-cool" x="543" y="87" text-anchor="middle">Antigravity</text>
+  <text class="val-muted" x="661" y="87" text-anchor="middle">Claude Code</text>
+  <text class="val-muted" x="779" y="87" text-anchor="middle">Codex</text>
+  <text class="val-muted" x="897" y="87" text-anchor="middle">Cursor</text>
+
+  <!-- Column Headers -->
+  <text class="lbl" x="504" y="117">STAGE</text>
+  <text class="lbl" x="582" y="117">STATUS</text>
+  <text class="lbl" x="936" y="117" text-anchor="end">READOUT</text>
+  <line class="rule" x1="484" y1="127" x2="956" y2="127"/>
+
+  <!-- Row 1: Player -->
+  <text class="val-muted" x="504" y="150">01</text>
+  <text class="lbl-ink" x="582" y="150">Ironclad A10</text>
+  <text class="val-ink" x="936" y="150" text-anchor="end">HP 64/80   3/3 Energy</text>
+  <line class="rule" x1="484" y1="161" x2="956" y2="161"/>
+
+  <!-- Row 2: Enemy lethal highlight -->
+  <rect class="deep" x="485" y="162" width="470" height="34"/>
+  <text class="val-accent" x="504" y="184">02</text>
+  <text class="lbl-ink" x="582" y="184">Shrinker Beetle</text>
+  <text class="val-bad" x="866" y="184" text-anchor="end">12/40</text>
+  <text class="val-ok" x="936" y="184" text-anchor="end">LETHAL</text>
+  <line class="rule" x1="484" y1="196" x2="956" y2="196"/>
+
+  <!-- Row 3: Live Draw Queue -->
+  <text class="val-muted" x="504" y="219">03</text>
+  <text class="lbl-ink" x="582" y="219">Draw Queue</text>
+  <text class="val-cool" x="936" y="219" text-anchor="end">Bludgeon · Whirlwind+</text>
+  <line class="rule" x1="484" y1="230" x2="956" y2="230"/>
+
+  <!-- Footer Record (3 columns) -->
+  <line class="rule" x1="642" y1="230" x2="642" y2="294"/>
+  <line class="rule" x1="800" y1="230" x2="800" y2="294"/>
+
+  <text class="lbl" x="504" y="252">ROSTER</text>
+  <text class="val-accent" x="504" y="274">6 Chars (+Fool)</text>
+
+  <text class="lbl" x="658" y="252">RNG PEEK</text>
+  <text class="val-cool" x="658" y="274">Relic / Potion</text>
+
+  <text class="lbl" x="816" y="252">UNDO</text>
+  <text class="val-ink" x="816" y="274">u / r / b Tiers</text>
+</svg>

@@ -409,6 +409,14 @@ async function refreshRightPeek(rightW) {
       }
     }
     T.peekLines = lines;
+  } else if (dec === "card_reward") {
+    const cards = st.cards || [];
+    const idx = Math.max(0, Math.min(T.cursor, cards.length - 1));
+    const card = cards[idx];
+    T.peekTitle = card ? `${L("奖励卡牌", "Card Reward")} #${idx + 1} · ${card.name}` : L("卡牌奖励", "Card Reward");
+    T.peekLines = card
+      ? formatPeekSections([{ source: "info", kind: "cards", label: L("卡牌效果", "Card Effects"), cards: [card] }], rightW)
+      : [`${A.dim}${L("当前没有可选的奖励卡牌", "No reward cards available")}${A.rst}`];
   } else if (dec === "shop") {
     const relics = st.relics || [];
     T.peekTitle = L("商店遗物透视", "Shop Relic Inspector");

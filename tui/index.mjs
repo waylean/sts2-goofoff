@@ -273,10 +273,28 @@ function fmtCard(c, tgtIdx = 0) {
     }
   }
   const tags = [];
+  if (c.can_play === false) tags.push(`${A.red}[${L("不可打", "Cannot play")}]${A.rst}`);
   if (c.replay_count > 0) tags.push(`${A.brightCyan}[${IS_EN ? "Replay" : "重放"}×${c.replay_count + 1}]${A.rst}`);
   if (c.enchantment) tags.push(`${A.yellow}[${c.enchantment}]${A.rst}`);
   if (c.affliction) tags.push(`${A.red}[${c.affliction}]${A.rst}`);
   return `${rc}${c.name}${A.rst}${upgStr(c)} ${A.dim}(${cardCost(c)})${A.rst}${dmg}${tags.length ? " " + tags.join("") : ""}`;
+}
+
+function shopItems(st = T.st) {
+  if (!st || st.decision !== "shop") return [];
+  const items = [];
+  for (const [kind, entries] of [["card", st.cards], ["relic", st.relics], ["potion", st.potions], ["blitz", st.blitz_entries]]) {
+    (entries || []).forEach((item, index) => {
+      if (item.is_stocked !== false) items.push({ kind, item: { ...item, index: item.index ?? index } });
+    });
+  }
+  if (st.card_removal_cost != null && st.card_removal_available !== false) {
+    items.push({ kind: "remove", item: { name: L("移除卡牌", "Remove a card"), cost: st.card_removal_cost, description: L("从牌组中选择一张牌永久移除。", "Choose a card to permanently remove from your deck.") } });
+  }
+  if (st.can_throw_foul_potion) {
+    items.push({ kind: "foul", item: { name: L("投掷臭药水", "Throw Foul Potion"), cost: 0, description: st.is_fake_merchant ? L("向假商人投掷臭药水并开战。", "Throw Foul Potion at the Fake Merchant and start combat.") : L("向商人投掷臭药水，获得 100 金币。", "Throw Foul Potion at the Merchant to gain 100 gold.") } });
+  }
+  return items;
 }
 
 /* ---------- TUI State ---------- */
@@ -294,6 +312,7 @@ const T = {
   st: null,
   phase: "setup",
   cursor: 0,
+  selectedCards: new Set(),
   targetIdx: 0,
   panic: false,
   statusMsg: "",
@@ -409,15 +428,46 @@ async function refreshRightPeek(rightW) {
       }
     }
     T.peekLines = lines;
+  } else if (dec === "card_select") {
+    const cards = st.cards || [];
+    const idx = Math.max(0, Math.min(T.cursor, cards.length - 1));
+    const card = cards[idx];
+    const title = L("选择卡牌", "Card Selection");
+    T.peekTitle = card ? `${title} #${idx + 1} · ${card.name}` : title;
+    T.peekLines = card
+      ? formatPeekSections([{ source: "info", kind: "cards", label: L("卡牌效果", "Card Effects"), cards: [card] }], rightW)
+      : [`${A.dim}${L("当前没有可选的卡牌", "No cards available")}${A.rst}`];
   } else if (dec === "shop") {
-    const relics = st.relics || [];
-    T.peekTitle = L("商店遗物透视", "Shop Relic Inspector");
-    if (relics.length) {
-      const idx = Math.max(0, Math.min(T.cursor, relics.length - 1));
-      const r = await engine.handleCommand({ cmd: "peek_shop_relic", relic_index: idx });
-      T.peekLines = r?.supported ? formatPeekSections(r.sections, rightW) : [`${A.dim}${L("当前商店遗物无随机效果", "No RNG roll on this shop relic")}${A.rst}`];
+    const items = shopItems(st);
+    const idx = Math.max(0, Math.min(T.cursor, items.length - 1));
+    const selected = items[idx];
+    const item = selected?.item;
+    T.peekTitle = selected
+      ? `${L("商店", "Shop")} #${idx + 1} · ${item.name || item.title || "?"}`
+      : L("商店", "Shop");
+    if (!selected) {
+      T.peekLines = [`${A.dim}${L("没有可购买的商品。按 0 离开商店。", "No items available. Press 0 to leave the shop.")}${A.rst}`];
+    } else if (selected.kind === "card") {
+      const desc = fillVars(item.description || "", item.stats, { upgraded: item.upgraded });
+      T.peekLines = [fmtCard({ ...item, cost: item.card_cost }), `${A.dim}${L("价格", "Price")}: ${item.cost ?? "?"}g${A.rst}`];
+      if (desc) T.peekLines.push(...wrapText(desc, rightW).map((line) => `${A.dim}${line}${A.rst}`));
+      else if (item.keywords?.length) T.peekLines.push(...formatPeekSections([{ source: "info", kind: "cards", cards: [{ ...item, cost: item.card_cost, description: "" }] }], rightW));
+    } else if (selected.kind === "relic") {
+      const r = await engine.handleCommand({ cmd: "peek_shop_relic", relic_index: item.index });
+      T.peekLines = [
+        `${A.brightYellow}${item.name}${A.rst}`,
+        `${A.dim}${L("价格", "Price")}: ${item.cost ?? "?"}g${A.rst}`,
+        ...wrapText(fillVars(item.description || "", item.vars), rightW).map((line) => `${A.dim}${line}${A.rst}`),
+        ...(r?.supported ? ["", ...formatPeekSections(r.sections, rightW)] : []),
+      ];
     } else {
-      T.peekLines = [`${A.dim}${L("1-9 购买卡牌/遗物/药水 · 0 离开商店", "1-9 Buy card/relic/potion · 0 Leave shop")}${A.rst}`];
+      const title = item.name || item.title || L("商品", "Item");
+      const desc = fillVars(item.description || "", item.vars);
+      T.peekLines = [
+        `${selected.kind === "potion" ? A.brightMagenta : A.brightCyan}${title}${A.rst}`,
+        `${A.dim}${L("价格", "Price")}: ${item.cost ?? 0}g${A.rst}`,
+        ...wrapText(desc || L("无额外说明", "No additional description"), rightW).map((line) => `${A.dim}${line}${A.rst}`),
+      ];
     }
   } else {
     T.peekTitle = L("实时状态", "Live Inspector");
@@ -571,6 +621,29 @@ function buildLeftLines(leftW) {
       const sel = i === T.cursor;
       out.push(`${sel ? A.brightYellow + "▸" + A.rst : " "} [${i + 1}] ${fmtCard(c)}`);
     });
+  } else if (dec === "shop") {
+    out.push(`${A.bold}${st.shop_title || L("商店", "Shop")}${A.rst}`);
+    out.push(`${A.dim}${L("↑/↓ 预览 · Enter 购买 · 1-9 快购 · 0 离店", "↑/↓ Preview · Enter Buy · 1-9 Buy · 0 Leave")}${A.rst}`);
+    const items = shopItems(st);
+    for (const [index, { kind, item }] of items.entries()) {
+      const isSelected = index === T.cursor;
+      const mark = isSelected ? `${A.brightYellow}▸${A.rst}` : " ";
+      let name = item.name || item.title || L("商品", "Item");
+      if (kind === "card") name = fmtCard({ ...item, cost: item.card_cost });
+      else if (kind === "relic") name = `${A.brightYellow}${name}${A.rst}`;
+      else if (kind === "potion") name = `${A.brightMagenta}${name}${A.rst}`;
+      else if (kind === "blitz") name = `${A.brightCyan}${item.title || name}${A.rst}`;
+      const priceColor = (item.cost ?? 0) > (p.gold ?? 0) ? A.brightRed : A.brightYellow;
+      const sale = item.on_sale ? ` ${A.brightGreen}${L("[特价]", "[Sale]")}${A.rst}` : "";
+      out.push(`${mark} [${index + 1}] ${name} ${priceColor}${item.cost ?? 0}g${A.rst}${sale}`);
+    }
+    if (!items.length) out.push(`${A.dim}${L("没有可购买的商品", "No items available")}${A.rst}`);
+  } else if (dec === "card_select") {
+    out.push(`${A.bold}${fillVars(st.prompt || L("选择卡牌", "Select cards"))}${A.rst}`);
+    out.push(`${A.dim}${L("↑/↓ 预览 · 1-9/Enter 选择", "↑/↓ Preview · 1-9/Enter Select")}${(st.max_select ?? 1) > 1 ? L(" · 空格确认", " · Space Confirm") : ""}${st.can_skip ? L(" · 0 跳过", " · 0 Skip") : ""}${A.rst}`);
+    (st.cards || []).forEach((card, index) => {
+      out.push(`${index === T.cursor ? A.brightYellow + "▸" + A.rst : " "} [${index + 1}] ${T.selectedCards.has(index) ? "✓ " : ""}${fmtCard(card)}`);
+    });
   } else if (dec === "crystal_sphere") {
     out.push(`${A.bold}${A.brightCyan}${L("水晶球占卜", "Crystal Sphere")}${A.rst} ${L("剩余", "Left")} ${st.divination_count ?? 0} · ${L("工具", "Tool")}: ${st.tool === "small" ? "1×1" : "3×3"}`);
     const G = { hidden: "■", empty: "·", relic: "R", potion: "P", card: "C", gold: "$", curse: "!", item: "?" };
@@ -632,6 +705,23 @@ async function draw() {
   process.stdout.write(renderScreen());
 }
 
+async function updateState(payload) {
+  try {
+    const result = await engine.handleCommand(payload);
+    if (result?.type === "error" || !result?.decision) {
+      T.statusMsg = result?.message || L("操作失败，已保留当前状态", "Action failed; current state preserved");
+      return false;
+    }
+    T.st = result;
+    T.selectedCards.clear();
+    T.statusMsg = "";
+    return true;
+  } catch (err) {
+    T.statusMsg = err?.message || L("操作失败，已保留当前状态", "Action failed; current state preserved");
+    return false;
+  }
+}
+
 async function doNumber(idx) {
   if (T.phase === "setup") {
     const chars = T.catalog?.characters || [];
@@ -640,13 +730,14 @@ async function doNumber(idx) {
     T.cfg.character = c.id;
     T.statusMsg = `starting ${c.id} A${T.cfg.ascension}...`;
     process.stdout.write(renderScreen());
-    T.st = await engine.handleCommand({
+    const started = await updateState({
       cmd: "start_run",
       character: T.cfg.character,
       ascension: T.cfg.ascension,
       seed: CLI.seed || undefined,
       lang: CLI.lang || engine.lang,
     });
+    if (!started) return;
     T.phase = "play";
     T.cursor = 0;
     T.statusMsg = "";
@@ -654,21 +745,57 @@ async function doNumber(idx) {
   }
   const dec = T.st?.decision;
   if (dec === "event_choice") {
-    T.st = await engine.handleCommand({ cmd: "action", action: "choose_option", args: { index: idx, option_index: idx } });
+    await updateState({ cmd: "action", action: "choose_option", args: { index: idx, option_index: idx } });
     T.cursor = 0;
   } else if (dec === "map_select") {
     const n = (T.st.choices || T.st.next_nodes || [])[idx];
     if (n) {
-      T.st = await engine.handleCommand({ cmd: "action", action: "select_map_node", args: { col: n.col, row: n.row } });
+      await updateState({ cmd: "action", action: "select_map_node", args: { col: n.col, row: n.row } });
       T.cursor = 0;
     }
   } else if (dec === "combat_play") {
-    T.st = await engine.handleCommand({ cmd: "action", action: "play_card", args: { card_index: idx, target_index: T.targetIdx } });
+    await updateState({ cmd: "action", action: "play_card", args: { card_index: idx, target_index: T.targetIdx } });
     T.cursor = Math.min(T.cursor, Math.max(0, (T.st.hand?.length || 1) - 1));
   } else if (dec === "card_reward") {
-    T.st = await engine.handleCommand({ cmd: "action", action: "select_card_reward", args: { index: idx, card_index: idx } });
+    await updateState({ cmd: "action", action: "select_card_reward", args: { index: idx, card_index: idx } });
     T.cursor = 0;
+  } else if (dec === "shop") {
+    const selected = shopItems()[idx];
+    if (!selected) return;
+    const { kind, item } = selected;
+    const actions = {
+      card: ["buy_card", { card_index: item.index }],
+      relic: ["buy_relic", { relic_index: item.index }],
+      potion: ["buy_potion", { potion_index: item.index }],
+      blitz: ["buy_blitz_entry", { index: item.index }],
+      remove: ["remove_card", {}],
+      foul: ["throw_foul_potion", {}],
+    };
+    const [action, args] = actions[kind];
+    await updateState({ cmd: "action", action, args });
+    T.cursor = Math.min(T.cursor, Math.max(0, shopItems().length - 1));
+  } else if (dec === "card_select") {
+    const card = T.st.cards?.[idx];
+    if (!card) return;
+    if ((T.st.max_select ?? 1) > 1) {
+      if (T.selectedCards.has(idx)) T.selectedCards.delete(idx);
+      else if (T.selectedCards.size < T.st.max_select) T.selectedCards.add(idx);
+      else T.statusMsg = L(`最多选择 ${T.st.max_select} 张牌`, `Select at most ${T.st.max_select} cards`);
+    } else {
+      if (await updateState({ cmd: "action", action: "select_cards", args: { indices: String(card.index ?? idx) } })) T.cursor = 0;
+    }
   }
+}
+
+async function confirmCardSelection() {
+  const st = T.st;
+  if (st?.decision !== "card_select") return;
+  if (T.selectedCards.size < (st.min_select ?? 1)) {
+    T.statusMsg = L(`至少选择 ${st.min_select ?? 1} 张牌`, `Select at least ${st.min_select ?? 1} cards`);
+    return;
+  }
+  const indices = [...T.selectedCards].map((index) => st.cards[index].index ?? index).join(",");
+  if (await updateState({ cmd: "action", action: "select_cards", args: { indices } })) T.cursor = 0;
 }
 
 async function main() {
@@ -715,6 +842,7 @@ async function main() {
   readline.emitKeypressEvents(process.stdin);
   process.stdin.setRawMode(true);
 
+  let inputBusy = false;
   process.stdin.on("keypress", async (str, key) => {
     if (key?.ctrl && key.name === "c") {
       engine.shutdown();
@@ -733,61 +861,79 @@ async function main() {
       process.stdout.write(`${A.rst}\n`);
       process.exit(0);
     }
-    if (key?.name === "up" || str === "k") {
-      if (T.phase === "setup") T.charIdx = Math.max(0, T.charIdx - 1);
-      else T.cursor = Math.max(0, T.cursor - 1);
-    } else if (key?.name === "down" || str === "j") {
-      if (T.phase === "setup") {
-        const max = (T.catalog?.characters?.length || 6) - 1;
-        T.charIdx = Math.min(max, T.charIdx + 1);
-      } else {
-        const len = (T.st?.options || T.st?.hand || T.st?.next_nodes || T.st?.cards || []).length;
-        T.cursor = Math.min(Math.max(0, len - 1), T.cursor + 1);
-      }
-    } else if (key?.name === "return") {
-      await doNumber(T.phase === "setup" ? T.charIdx : T.cursor);
-    } else if (/^[1-9]$/.test(str || "")) {
-      await doNumber(Number(str) - 1);
-    } else if (T.phase === "setup" && (str === "-" || str === "_")) {
-      T.cfg.ascension = Math.max(0, T.cfg.ascension - 1);
-    } else if (T.phase === "setup" && (str === "+" || str === "=")) {
-      T.cfg.ascension = Math.min(T.catalog?.max_ascension ?? 10, T.cfg.ascension + 1);
-    } else if (str === "e" || str === " ") {
-      if (T.st?.decision === "combat_play") {
-        T.st = await engine.handleCommand({ cmd: "action", action: "end_turn" });
-        T.cursor = 0;
-      }
-    } else if (str === "t" && T.st?.decision === "combat_play") {
-      const enemies = T.st.enemies || [];
-      if (enemies.length > 1) {
-        for (let s = 1; s <= enemies.length; s++) {
-          const cand = (T.targetIdx + s) % enemies.length;
-          if (enemies[cand]?.hp > 0) { T.targetIdx = cand; break; }
+    if (inputBusy) return;
+    inputBusy = true;
+    try {
+      if (key?.name === "up" || str === "k") {
+        if (T.phase === "setup") T.charIdx = Math.max(0, T.charIdx - 1);
+        else T.cursor = Math.max(0, T.cursor - 1);
+      } else if (key?.name === "down" || str === "j") {
+        if (T.phase === "setup") {
+          const max = (T.catalog?.characters?.length || 6) - 1;
+          T.charIdx = Math.min(max, T.charIdx + 1);
+        } else {
+          const len = T.st?.decision === "shop"
+            ? shopItems().length
+            : (T.st?.options || T.st?.hand || T.st?.next_nodes || T.st?.cards || []).length;
+          T.cursor = Math.min(Math.max(0, len - 1), T.cursor + 1);
         }
+      } else if (key?.name === "return") {
+        await doNumber(T.phase === "setup" ? T.charIdx : T.cursor);
+      } else if (/^[1-9]$/.test(str || "")) {
+        await doNumber(Number(str) - 1);
+      } else if (str === "0" && T.st?.decision === "shop") {
+        await updateState({ cmd: "action", action: "leave_room" });
+        T.cursor = 0;
+      } else if (str === "0" && T.st?.decision === "card_select" && T.st.can_skip) {
+        if (await updateState({ cmd: "action", action: "skip_select" })) T.cursor = 0;
+      } else if (str === " " && T.st?.decision === "card_select") {
+        await confirmCardSelection();
+      } else if (T.phase === "setup" && (str === "-" || str === "_")) {
+        T.cfg.ascension = Math.max(0, T.cfg.ascension - 1);
+      } else if (T.phase === "setup" && (str === "+" || str === "=")) {
+        T.cfg.ascension = Math.min(T.catalog?.max_ascension ?? 10, T.cfg.ascension + 1);
+      } else if (str === "e" || str === " ") {
+        if (T.st?.decision === "combat_play") {
+          await updateState({ cmd: "action", action: "end_turn" });
+          T.cursor = 0;
+        }
+      } else if (str === "t" && T.st?.decision === "combat_play") {
+        const enemies = T.st.enemies || [];
+        if (enemies.length > 1) {
+          for (let s = 1; s <= enemies.length; s++) {
+            const cand = (T.targetIdx + s) % enemies.length;
+            if (enemies[cand]?.hp > 0) { T.targetIdx = cand; break; }
+          }
+        }
+      } else if (str === "u") {
+        const r = await engine.handleCommand({ cmd: "undo" });
+        if (r?.type !== "error") { T.st = r; T.statusMsg = "已撤回上一步"; } else T.statusMsg = r.message;
+      } else if (str === "r") {
+        const r = await engine.handleCommand({ cmd: "restart_combat" });
+        if (r?.type !== "error") { T.st = r; T.statusMsg = "已重打本场"; } else T.statusMsg = r.message;
+      } else if (str === "R") {
+        T.statusMsg = "正在热重启引擎...";
+        await draw();
+        const r = await engine.handleCommand({ cmd: "reload" });
+        if (r?.type === "reload_ok") {
+          if (r.catalog) T.catalog = r.catalog;
+          if (r.resumed && r.state) { T.st = r.state; T.phase = "play"; T.statusMsg = "已热重启引擎并续档"; }
+          else T.statusMsg = "已热重启引擎";
+        } else T.statusMsg = r?.message || "热重启失败";
+      } else if (str === "b") {
+        const r = await engine.handleCommand({ cmd: "rollback" });
+        if (r?.type !== "error") { T.st = r; T.statusMsg = "已退回地图"; } else T.statusMsg = r.message;
+      } else if (str === "n") {
+        T.phase = "setup";
+        T.statusMsg = "";
       }
-    } else if (str === "u") {
-      const r = await engine.handleCommand({ cmd: "undo" });
-      if (r?.type !== "error") { T.st = r; T.statusMsg = "已撤回上一步"; } else T.statusMsg = r.message;
-    } else if (str === "r") {
-      const r = await engine.handleCommand({ cmd: "restart_combat" });
-      if (r?.type !== "error") { T.st = r; T.statusMsg = "已重打本场"; } else T.statusMsg = r.message;
-    } else if (str === "R") {
-      T.statusMsg = "正在热重启引擎...";
       await draw();
-      const r = await engine.handleCommand({ cmd: "reload" });
-      if (r?.type === "reload_ok") {
-        if (r.catalog) T.catalog = r.catalog;
-        if (r.resumed && r.state) { T.st = r.state; T.phase = "play"; T.statusMsg = "已热重启引擎并续档"; }
-        else T.statusMsg = "已热重启引擎";
-      } else T.statusMsg = r?.message || "热重启失败";
-    } else if (str === "b") {
-      const r = await engine.handleCommand({ cmd: "rollback" });
-      if (r?.type !== "error") { T.st = r; T.statusMsg = "已退回地图"; } else T.statusMsg = r.message;
-    } else if (str === "n") {
-      T.phase = "setup";
-      T.statusMsg = "";
+    } catch (err) {
+      T.statusMsg = err?.message || L("操作失败", "Action failed");
+      process.stdout.write(renderScreen());
+    } finally {
+      inputBusy = false;
     }
-    await draw();
   });
 }
 

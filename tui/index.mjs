@@ -273,6 +273,7 @@ function fmtCard(c, tgtIdx = 0) {
     }
   }
   const tags = [];
+  if (c.can_play === false) tags.push(`${A.red}[${L("不可打", "Cannot play")}]${A.rst}`);
   if (c.replay_count > 0) tags.push(`${A.brightCyan}[${IS_EN ? "Replay" : "重放"}×${c.replay_count + 1}]${A.rst}`);
   if (c.enchantment) tags.push(`${A.yellow}[${c.enchantment}]${A.rst}`);
   if (c.affliction) tags.push(`${A.red}[${c.affliction}]${A.rst}`);
@@ -472,7 +473,7 @@ function buildLeftLines(leftW) {
     `${A.bold}${p.character || T.cfg.character}${A.rst} ${A.dim}Act${ctx.act ?? 1}·F${ctx.floor ?? 0}·A${ctx.ascension ?? T.cfg.ascension}${A.rst}  ` +
       `${A.brightRed}HP ${p.hp ?? "?"}/${p.max_hp ?? "?"}${A.rst}  ${A.brightYellow}$${p.gold ?? 0}${A.rst}` +
       (p.block ? `  ${A.brightCyan}${L("挡", "Blk ")}${p.block}${A.rst}` : "") +
-      (p.energy != null ? `  ${A.brightGreen}${L("能 ", "E ")}${p.energy}/${p.max_energy}${A.rst}` : "")
+      (st.energy != null ? `  ${A.brightGreen}${L("能 ", "E ")}${st.energy}/${st.max_energy}${A.rst}` : "")
   );
   if (p.relics?.length) {
     out.push(
@@ -632,6 +633,22 @@ async function draw() {
   process.stdout.write(renderScreen());
 }
 
+async function updateState(payload) {
+  try {
+    const result = await engine.handleCommand(payload);
+    if (result?.type === "error" || !result?.decision) {
+      T.statusMsg = result?.message || L("操作失败，已保留当前状态", "Action failed; current state preserved");
+      return false;
+    }
+    T.st = result;
+    T.statusMsg = "";
+    return true;
+  } catch (err) {
+    T.statusMsg = err?.message || L("操作失败，已保留当前状态", "Action failed; current state preserved");
+    return false;
+  }
+}
+
 async function doNumber(idx) {
   if (T.phase === "setup") {
     const chars = T.catalog?.characters || [];
@@ -640,13 +657,14 @@ async function doNumber(idx) {
     T.cfg.character = c.id;
     T.statusMsg = `starting ${c.id} A${T.cfg.ascension}...`;
     process.stdout.write(renderScreen());
-    T.st = await engine.handleCommand({
+    const started = await updateState({
       cmd: "start_run",
       character: T.cfg.character,
       ascension: T.cfg.ascension,
       seed: CLI.seed || undefined,
       lang: CLI.lang || engine.lang,
     });
+    if (!started) return;
     T.phase = "play";
     T.cursor = 0;
     T.statusMsg = "";
@@ -654,19 +672,19 @@ async function doNumber(idx) {
   }
   const dec = T.st?.decision;
   if (dec === "event_choice") {
-    T.st = await engine.handleCommand({ cmd: "action", action: "choose_option", args: { index: idx, option_index: idx } });
+    await updateState({ cmd: "action", action: "choose_option", args: { index: idx, option_index: idx } });
     T.cursor = 0;
   } else if (dec === "map_select") {
     const n = (T.st.choices || T.st.next_nodes || [])[idx];
     if (n) {
-      T.st = await engine.handleCommand({ cmd: "action", action: "select_map_node", args: { col: n.col, row: n.row } });
+      await updateState({ cmd: "action", action: "select_map_node", args: { col: n.col, row: n.row } });
       T.cursor = 0;
     }
   } else if (dec === "combat_play") {
-    T.st = await engine.handleCommand({ cmd: "action", action: "play_card", args: { card_index: idx, target_index: T.targetIdx } });
+    await updateState({ cmd: "action", action: "play_card", args: { card_index: idx, target_index: T.targetIdx } });
     T.cursor = Math.min(T.cursor, Math.max(0, (T.st.hand?.length || 1) - 1));
   } else if (dec === "card_reward") {
-    T.st = await engine.handleCommand({ cmd: "action", action: "select_card_reward", args: { index: idx, card_index: idx } });
+    await updateState({ cmd: "action", action: "select_card_reward", args: { index: idx, card_index: idx } });
     T.cursor = 0;
   }
 }
@@ -715,6 +733,7 @@ async function main() {
   readline.emitKeypressEvents(process.stdin);
   process.stdin.setRawMode(true);
 
+  let inputBusy = false;
   process.stdin.on("keypress", async (str, key) => {
     if (key?.ctrl && key.name === "c") {
       engine.shutdown();
@@ -733,61 +752,70 @@ async function main() {
       process.stdout.write(`${A.rst}\n`);
       process.exit(0);
     }
-    if (key?.name === "up" || str === "k") {
-      if (T.phase === "setup") T.charIdx = Math.max(0, T.charIdx - 1);
-      else T.cursor = Math.max(0, T.cursor - 1);
-    } else if (key?.name === "down" || str === "j") {
-      if (T.phase === "setup") {
-        const max = (T.catalog?.characters?.length || 6) - 1;
-        T.charIdx = Math.min(max, T.charIdx + 1);
-      } else {
-        const len = (T.st?.options || T.st?.hand || T.st?.next_nodes || T.st?.cards || []).length;
-        T.cursor = Math.min(Math.max(0, len - 1), T.cursor + 1);
-      }
-    } else if (key?.name === "return") {
-      await doNumber(T.phase === "setup" ? T.charIdx : T.cursor);
-    } else if (/^[1-9]$/.test(str || "")) {
-      await doNumber(Number(str) - 1);
-    } else if (T.phase === "setup" && (str === "-" || str === "_")) {
-      T.cfg.ascension = Math.max(0, T.cfg.ascension - 1);
-    } else if (T.phase === "setup" && (str === "+" || str === "=")) {
-      T.cfg.ascension = Math.min(T.catalog?.max_ascension ?? 10, T.cfg.ascension + 1);
-    } else if (str === "e" || str === " ") {
-      if (T.st?.decision === "combat_play") {
-        T.st = await engine.handleCommand({ cmd: "action", action: "end_turn" });
-        T.cursor = 0;
-      }
-    } else if (str === "t" && T.st?.decision === "combat_play") {
-      const enemies = T.st.enemies || [];
-      if (enemies.length > 1) {
-        for (let s = 1; s <= enemies.length; s++) {
-          const cand = (T.targetIdx + s) % enemies.length;
-          if (enemies[cand]?.hp > 0) { T.targetIdx = cand; break; }
+    if (inputBusy) return;
+    inputBusy = true;
+    try {
+      if (key?.name === "up" || str === "k") {
+        if (T.phase === "setup") T.charIdx = Math.max(0, T.charIdx - 1);
+        else T.cursor = Math.max(0, T.cursor - 1);
+      } else if (key?.name === "down" || str === "j") {
+        if (T.phase === "setup") {
+          const max = (T.catalog?.characters?.length || 6) - 1;
+          T.charIdx = Math.min(max, T.charIdx + 1);
+        } else {
+          const len = (T.st?.options || T.st?.hand || T.st?.next_nodes || T.st?.cards || []).length;
+          T.cursor = Math.min(Math.max(0, len - 1), T.cursor + 1);
         }
+      } else if (key?.name === "return") {
+        await doNumber(T.phase === "setup" ? T.charIdx : T.cursor);
+      } else if (/^[1-9]$/.test(str || "")) {
+        await doNumber(Number(str) - 1);
+      } else if (T.phase === "setup" && (str === "-" || str === "_")) {
+        T.cfg.ascension = Math.max(0, T.cfg.ascension - 1);
+      } else if (T.phase === "setup" && (str === "+" || str === "=")) {
+        T.cfg.ascension = Math.min(T.catalog?.max_ascension ?? 10, T.cfg.ascension + 1);
+      } else if (str === "e" || str === " ") {
+        if (T.st?.decision === "combat_play") {
+          await updateState({ cmd: "action", action: "end_turn" });
+          T.cursor = 0;
+        }
+      } else if (str === "t" && T.st?.decision === "combat_play") {
+        const enemies = T.st.enemies || [];
+        if (enemies.length > 1) {
+          for (let s = 1; s <= enemies.length; s++) {
+            const cand = (T.targetIdx + s) % enemies.length;
+            if (enemies[cand]?.hp > 0) { T.targetIdx = cand; break; }
+          }
+        }
+      } else if (str === "u") {
+        const r = await engine.handleCommand({ cmd: "undo" });
+        if (r?.type !== "error") { T.st = r; T.statusMsg = "已撤回上一步"; } else T.statusMsg = r.message;
+      } else if (str === "r") {
+        const r = await engine.handleCommand({ cmd: "restart_combat" });
+        if (r?.type !== "error") { T.st = r; T.statusMsg = "已重打本场"; } else T.statusMsg = r.message;
+      } else if (str === "R") {
+        T.statusMsg = "正在热重启引擎...";
+        await draw();
+        const r = await engine.handleCommand({ cmd: "reload" });
+        if (r?.type === "reload_ok") {
+          if (r.catalog) T.catalog = r.catalog;
+          if (r.resumed && r.state) { T.st = r.state; T.phase = "play"; T.statusMsg = "已热重启引擎并续档"; }
+          else T.statusMsg = "已热重启引擎";
+        } else T.statusMsg = r?.message || "热重启失败";
+      } else if (str === "b") {
+        const r = await engine.handleCommand({ cmd: "rollback" });
+        if (r?.type !== "error") { T.st = r; T.statusMsg = "已退回地图"; } else T.statusMsg = r.message;
+      } else if (str === "n") {
+        T.phase = "setup";
+        T.statusMsg = "";
       }
-    } else if (str === "u") {
-      const r = await engine.handleCommand({ cmd: "undo" });
-      if (r?.type !== "error") { T.st = r; T.statusMsg = "已撤回上一步"; } else T.statusMsg = r.message;
-    } else if (str === "r") {
-      const r = await engine.handleCommand({ cmd: "restart_combat" });
-      if (r?.type !== "error") { T.st = r; T.statusMsg = "已重打本场"; } else T.statusMsg = r.message;
-    } else if (str === "R") {
-      T.statusMsg = "正在热重启引擎...";
       await draw();
-      const r = await engine.handleCommand({ cmd: "reload" });
-      if (r?.type === "reload_ok") {
-        if (r.catalog) T.catalog = r.catalog;
-        if (r.resumed && r.state) { T.st = r.state; T.phase = "play"; T.statusMsg = "已热重启引擎并续档"; }
-        else T.statusMsg = "已热重启引擎";
-      } else T.statusMsg = r?.message || "热重启失败";
-    } else if (str === "b") {
-      const r = await engine.handleCommand({ cmd: "rollback" });
-      if (r?.type !== "error") { T.st = r; T.statusMsg = "已退回地图"; } else T.statusMsg = r.message;
-    } else if (str === "n") {
-      T.phase = "setup";
-      T.statusMsg = "";
+    } catch (err) {
+      T.statusMsg = err?.message || L("操作失败", "Action failed");
+      process.stdout.write(renderScreen());
+    } finally {
+      inputBusy = false;
     }
-    await draw();
   });
 }
 

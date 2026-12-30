@@ -280,25 +280,84 @@ function fitWidth(str, width) {
   return cut + " ".repeat(width - cur);
 }
 
+/** ANSI-safe item wrapping so Relics / Buffs / Potions never get silently cut off. */
+function wrapAnsiItems(prefix, items, sep, maxW, maxLines = 3) {
+  if (!items.length) return [];
+  const lines = [];
+  const indent = "  ";
+  const sepW = displayWidth(sep);
+  let cur = prefix;
+  let curW = displayWidth(prefix);
+  let countOnLine = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const itW = displayWidth(it);
+    const addW = countOnLine > 0 ? sepW + itW : itW;
+    if (countOnLine > 0 && curW + addW > maxW) {
+      if (lines.length + 1 >= maxLines) {
+        const rest = items.length - i;
+        const suffix = `${A.dim} (+${rest})${A.rst}`;
+        const suffixW = displayWidth(suffix);
+        const trimmed = displayWidth(cur) + suffixW > maxW ? truncateAnsi(cur, Math.max(4, maxW - suffixW)) : cur;
+        lines.push(`${trimmed}${suffix}`);
+        return lines;
+      }
+      lines.push(cur);
+      cur = indent + it;
+      curW = indent.length + itW;
+      countOnLine = 1;
+    } else {
+      cur += (countOnLine > 0 ? sep : "") + it;
+      curW += addW;
+      countOnLine++;
+    }
+  }
+  lines.push(cur);
+  return lines;
+}
+
 function wrapText(text, maxW) {
   const clean = String(text || "");
   if (maxW < 8) return [clean];
   const lines = [];
   for (const para of clean.split("\n")) {
+    if (!para) { lines.push(""); continue; }
+    // Tokenize into ASCII words, spaces, and individual CJK/other chars so English words don't split mid-word
+    const tokens = para.match(/[A-Za-z0-9_.'’+-]+|\s+|[^\sA-Za-z0-9_.'’+-]/g) || [para];
     let cur = "";
     let w = 0;
-    for (const ch of para) {
-      const cw = charWidth(ch);
-      if (w + cw > maxW) {
-        lines.push(cur);
-        cur = ch;
-        w = cw;
+    for (const tok of tokens) {
+      const isSpace = /^\s+$/.test(tok);
+      const tw = displayWidth(tok);
+      if (isSpace && w === 0) continue; // skip leading whitespace on wrapped line
+      if (w + tw <= maxW) {
+        cur += tok;
+        w += tw;
+      } else if (isSpace) {
+        lines.push(cur.trimEnd());
+        cur = "";
+        w = 0;
+      } else if (tw <= maxW) {
+        if (cur) lines.push(cur.trimEnd());
+        cur = tok;
+        w = tw;
       } else {
-        cur += ch;
-        w += cw;
+        // Ultra-long single token: split character-by-character
+        for (const ch of tok) {
+          const cw = charWidth(ch);
+          if (w + cw > maxW && cur) {
+            lines.push(cur);
+            cur = ch;
+            w = cw;
+          } else {
+            cur += ch;
+            w += cw;
+          }
+        }
       }
     }
-    lines.push(cur);
+    lines.push(cur.trimEnd());
   }
   return lines;
 }
@@ -550,14 +609,15 @@ function applyState(res, okStatus = "") {
 
 function formatPeekSections(sections, maxW) {
   const out = [];
+  const indentW = Math.max(8, maxW - 5);
   for (const sec of sections || []) {
     const prefix = sec.source === "info" ? L("附带详情", "Details") : L("RNG 预测", "RNG Peek");
     out.push(`${A.brightCyan}▸ ${prefix} · ${sec.label || ""}${A.rst}`);
     if (sec.kind === "relics" && sec.relics) {
       sec.relics.forEach((r, i) => {
         out.push(`  ${A.brightYellow}${i + 1}. ${r.name}${A.rst} ${A.dim}[${r.rarity || ""}]${A.rst}`);
-        for (const l of wrapText(fillVars(r.description, r.vars), maxW - 4)) {
-          out.push(`     ${A.dim}${l}${A.rst}`);
+        for (const l of wrapText(fillVars(r.description, r.vars), indentW)) {
+          out.push(`    ${A.dim}${l}${A.rst}`);
         }
       });
     } else if (sec.kind === "cards" && sec.cards) {
@@ -570,7 +630,7 @@ function formatPeekSections(sections, maxW) {
           desc = c.keywords.map((k) => (kwDesc[k] ? `${isEn() ? k : KW_CN[k] || k}${isEn() ? ": " : "："}${kwDesc[k]}` : (isEn() ? k : KW_CN[k] || k))).join(" ");
         }
         if (desc) {
-          for (const l of wrapText(desc, maxW - 4)) out.push(`     ${A.dim}${l}${A.rst}`);
+          for (const l of wrapText(desc, indentW)) out.push(`    ${A.dim}${l}${A.rst}`);
         }
       }
     } else if (sec.kind === "transforms" && sec.pairs) {
@@ -581,16 +641,16 @@ function formatPeekSections(sections, maxW) {
       for (const p of sec.potions) {
         out.push(`  ${A.brightMagenta}${p.name}${A.rst}`);
         if (p.description) {
-          for (const l of wrapText(fillVars(p.description, p.vars), maxW - 4)) {
-            out.push(`     ${A.dim}${l}${A.rst}`);
+          for (const l of wrapText(fillVars(p.description, p.vars), indentW)) {
+            out.push(`    ${A.dim}${l}${A.rst}`);
           }
         }
       }
     } else if (sec.kind === "tips" && sec.tips) {
       for (const t of sec.tips) {
         out.push(`  ${A.brightYellow}${t.title}${A.rst}`);
-        for (const l of wrapText(fillVars(t.description, t.vars), maxW - 4)) {
-          out.push(`     ${A.dim}${l}${A.rst}`);
+        for (const l of wrapText(fillVars(t.description, t.vars), indentW)) {
+          out.push(`    ${A.dim}${l}${A.rst}`);
         }
       }
     }
@@ -677,14 +737,14 @@ async function refreshRightPeek(rightW) {
       lines.push(`${A.brightYellow}${L("初始遗物", "Starting Relic")}: ${ch.relics.map((r) => r.name).join(" / ")}${A.rst}`);
       for (const r of ch.relics) {
         if (r.description) {
-          for (const l of wrapText(fillVars(r.description, r.vars), rightW)) lines.push(`  ${A.dim}${l}${A.rst}`);
+          for (const l of wrapText(fillVars(r.description, r.vars), rightW - 3)) lines.push(`  ${A.dim}${l}${A.rst}`);
         }
       }
       lines.push("");
     }
     if (ascInfo) {
       lines.push(`${A.brightCyan}A${ascInfo.level} · ${stripRich(ascInfo.title || "")}${A.rst}`);
-      for (const l of wrapText(stripRich(ascInfo.description || ""), rightW)) lines.push(`  ${A.dim}${l}${A.rst}`);
+      for (const l of wrapText(stripRich(ascInfo.description || ""), rightW - 3)) lines.push(`  ${A.dim}${l}${A.rst}`);
       lines.push("");
     }
     lines.push(`${A.dim}${L("g 切换模式 · -/+ 调进阶 · s 输入种子 · L 切换中/英", "g Mode · -/+ Ascension · s Set Seed · L Lang")}${A.rst}`);
@@ -735,7 +795,7 @@ async function refreshRightPeek(rightW) {
             trs.forEach((r, i) => {
               lines.push(`  ${A.brightYellow}${i + 1}. ${r.name}${A.rst}`);
               if (r.description) {
-                for (const l of wrapText(fillVars(r.description, r.vars), rightW - 4)) lines.push(`     ${A.dim}${l}${A.rst}`);
+                for (const l of wrapText(fillVars(r.description, r.vars), rightW - 5)) lines.push(`    ${A.dim}${l}${A.rst}`);
               }
             });
             lines.push("");
@@ -786,10 +846,11 @@ async function refreshRightPeek(rightW) {
     if (piles?.type === "peek") {
       lines.push(`${A.brightCyan}▸ ${L("抽牌堆顺序", "Draw Pile")} (${piles.draw_count}) · ${L("弃", "Dis")} ${piles.discard_count} · ${L("消", "Exh")} ${piles.exhaust_count}${A.rst}`);
       const names = (piles.draw || []).slice(0, 8).map((c, i) => `${i === 0 ? A.brightYellow + "▸" + A.rst : ""}${rarityColor(c.rarity, c.type)}${c.name}${A.rst}`);
-      if (names.length) lines.push("  " + names.join(" · "));
+      if (names.length) lines.push(...wrapAnsiItems("  ", names, " · ", rightW - 1, 3));
       if (piles.next_shuffle?.length) {
         lines.push(`${A.dim}▸ ${L("洗牌后前 6 张:", "Next Shuffle:")}${A.rst}`);
-        lines.push("  " + piles.next_shuffle.slice(0, 6).map((c) => `${A.dim}${c.name}${A.rst}`).join(" · "));
+        const shufNames = piles.next_shuffle.slice(0, 6).map((c) => `${A.dim}${c.name}${A.rst}`);
+        lines.push(...wrapAnsiItems("  ", shufNames, " · ", rightW - 1, 2));
       }
     }
     T.peekLines = lines;
@@ -984,35 +1045,159 @@ function renderOverlayLeft(leftW, maxRows) {
 
   if (T.overlay === "map") {
     const m = T.overlayData || {};
-    const nodes = m.nodes || [];
+    const flatNodes = [];
+    if (Array.isArray(m.nodes) && m.nodes.length) {
+      flatNodes.push(...m.nodes);
+    } else if (Array.isArray(m.rows)) {
+      for (const rowList of m.rows) {
+        if (Array.isArray(rowList)) flatNodes.push(...rowList);
+      }
+      if (m.boss && typeof m.boss.row === "number") flatNodes.push(m.boss);
+      if (m.second_boss && typeof m.second_boss.row === "number") flatNodes.push(m.second_boss);
+    }
+
     const cur = m.current_coord;
     const bossName = m.boss?.name || T.st?.context?.boss?.name || "";
     const secondBoss = m.second_boss?.name || T.st?.context?.second_boss?.name || "";
-    out.push(`${A.bold}${A.brightCyan}${L("本层完整地图", "Full Act Map")}${A.rst}${bossName ? ` · Boss: ${A.brightRed}${bossName}${secondBoss ? " + " + secondBoss : ""}${A.rst}` : ""} ${A.dim}(m/Esc)${A.rst}`);
-    const SYM = { Monster: "M", Elite: "E", RestSite: "+", Shop: "$", Treasure: "T", Event: "?", Boss: "B", Ancient: "A" };
-    const COL = { Monster: A.white, Elite: A.brightRed, RestSite: A.brightCyan, Shop: A.brightGreen, Treasure: A.brightYellow, Event: A.magenta, Boss: A.brightRed, Ancient: A.brightYellow };
+    out.push(`${A.bold}${A.brightCyan}${L("本层完整地图", "Full Act Map")}${A.rst}${bossName ? ` · Boss: ${A.brightRed}${bossName}${secondBoss ? " + " + secondBoss : ""}${A.rst}` : ""} ${A.dim}(↑/↓ · m/Esc)${A.rst}`);
+
+    if (!flatNodes.length) {
+      out.push(`${A.dim}${L("暂无地图数据", "No map data available")}${A.rst}`);
+      return out;
+    }
+
+    const SYM = { Monster: "M", Elite: "E", RestSite: "+", Rest: "+", Shop: "$", Treasure: "T", Event: "?", Unknown: "?", Boss: "B", Ancient: "A" };
+    const COL = { Monster: A.white, Elite: A.brightRed, RestSite: A.brightCyan, Rest: A.brightCyan, Shop: A.brightGreen, Treasure: A.brightYellow, Event: A.magenta, Unknown: A.magenta, Boss: A.brightRed, Ancient: A.brightYellow };
+
+    const byKey = new Map();
     const byRow = new Map();
-    for (const n of nodes) {
+    let maxCol = 6;
+    for (const n of flatNodes) {
+      const k = `${n.col},${n.row}`;
+      byKey.set(k, n);
+      if (n.col > maxCol) maxCol = n.col;
       if (!byRow.has(n.row)) byRow.set(n.row, []);
       byRow.get(n.row).push(n);
     }
+
+    const selSet = new Set((T.st?.choices || T.st?.next_nodes || []).map((c) => `${c.col},${c.row}`));
+    // BFS forward from selectable choices (or current node's children) to highlight reachable branches
+    const reachable = new Set();
+    const q = [];
+    if (selSet.size > 0) {
+      for (const k of selSet) { reachable.add(k); q.push(k); }
+    } else if (cur) {
+      const curKey = `${cur.col},${cur.row}`;
+      reachable.add(curKey);
+      q.push(curKey);
+    }
+    while (q.length) {
+      const k = q.shift();
+      const node = byKey.get(k);
+      if (!node || !Array.isArray(node.children)) continue;
+      for (const ch of node.children) {
+        const ck = `${ch.col},${ch.row}`;
+        if (!reachable.has(ck)) { reachable.add(ck); q.push(ck); }
+      }
+    }
+    const hasReachFilter = reachable.size > 0;
+
     const rows = Array.from(byRow.keys()).sort((a, b) => b - a);
-    const selSet = new Set((T.st?.choices || []).map((c) => `${c.col},${c.row}`));
-    const lines = rows.map((r) => {
-      const cells = Array(7).fill("  ");
-      for (const n of byRow.get(r)) {
+    const numCols = maxCol + 1;
+    const stride = 4;
+    const gridW = numCols * stride;
+    const lines = [];
+    let focusLineIdx = -1;
+
+    for (let ri = 0; ri < rows.length; ri++) {
+      const r = rows[ri];
+      const rowNodes = byRow.get(r) || [];
+
+      // 1) Node row
+      const cells = Array(numCols).fill("    ");
+      for (const n of rowNodes) {
         const key = `${n.col},${n.row}`;
         const sym = SYM[n.type] || ".";
         const col = COL[n.type] || A.white;
-        if (cur && cur.row === n.row && cur.col === n.col) cells[n.col] = `${A.inv}${A.brightYellow}${sym}${A.rst} `;
-        else if (selSet.has(key)) cells[n.col] = `${A.bold}${A.brightGreen}[${sym}]${A.rst}`;
-        else cells[n.col] = `${col}${sym}${A.rst} `;
+        const isCur = !!(n.current || (cur && cur.row === n.row && cur.col === n.col));
+        const isSel = selSet.has(key);
+        const isVis = !!n.visited;
+        const isReach = !hasReachFilter || reachable.has(key);
+        if (isCur) {
+          cells[n.col] = ` ${A.inv}${A.brightYellow}${sym}${A.rst}  `;
+          focusLineIdx = lines.length;
+        } else if (isSel) {
+          cells[n.col] = `${A.bold}${A.brightGreen}[${sym}]${A.rst} `;
+          if (focusLineIdx < 0) focusLineIdx = lines.length;
+        } else if (isVis) {
+          cells[n.col] = `${A.dim}${A.yellow}·${sym}·${A.rst} `;
+        } else if (isReach) {
+          cells[n.col] = ` ${col}${sym}${A.rst}  `;
+        } else {
+          cells[n.col] = ` ${A.dim}${sym}${A.rst}  `;
+        }
       }
-      return `F${String(r).padStart(2, "0")}  ${cells.join(" ")}`;
-    });
-    const win = sliceWindow(lines.length, T.overlayCursor, Math.max(10, maxRows - 4));
+      const floorTag = rowNodes.some((n) => n.type === "Boss") ? "BOS" : `F${String(r).padStart(2, "0")}`;
+      lines.push(`${A.dim}${floorTag}${A.rst}  ${cells.join("")}`);
+
+      // 2) Branch connector row between current row r (upper) and next lower row rLower
+      if (ri + 1 < rows.length) {
+        const rLower = rows[ri + 1];
+        const lowerNodes = byRow.get(rLower) || [];
+        const chars = Array(gridW).fill(" ");
+        const bright = Array(gridW).fill(false);
+
+        const putEdge = (pos, ch, isBright) => {
+          if (pos < 0 || pos >= gridW) return;
+          const prev = chars[pos];
+          if (prev === " ") chars[pos] = ch;
+          else if ((prev === "/" && ch === "\\") || (prev === "\\" && ch === "/") || prev === "X") chars[pos] = "X";
+          else if (prev === "│" && (ch === "/" || ch === "\\")) chars[pos] = ch;
+          else if ((prev === "/" || prev === "\\") && ch === "│") chars[pos] = prev;
+          if (isBright) bright[pos] = true;
+        };
+
+        for (const ln of lowerNodes) {
+          if (!Array.isArray(ln.children)) continue;
+          const lk = `${ln.col},${ln.row}`;
+          const lowerActive = !hasReachFilter || reachable.has(lk) || ln.current || (cur && cur.row === ln.row && cur.col === ln.col);
+          for (const ch of ln.children) {
+            if (ch.row !== r) continue;
+            const ck = `${ch.col},${ch.row}`;
+            const edgeBright = lowerActive && (!hasReachFilter || reachable.has(ck));
+            const dc = ch.col - ln.col;
+            if (dc === 0) {
+              putEdge(ln.col * stride + 1, "│", edgeBright);
+            } else if (dc === 1) {
+              putEdge(ln.col * stride + 3, "/", edgeBright);
+            } else if (dc === -1) {
+              putEdge(ch.col * stride + 3, "\\", edgeBright);
+            } else if (dc > 1) {
+              // Long fan-in/fan-out (e.g., Ancient -> row 1 or top row -> Boss)
+              putEdge(ln.col * stride + 2, "/", edgeBright);
+            } else {
+              putEdge(ln.col * stride, "\\", edgeBright);
+            }
+          }
+        }
+
+        let conn = "";
+        for (let x = 0; x < gridW; x++) {
+          if (chars[x] === " ") conn += " ";
+          else conn += bright[x] ? `${A.brightCyan}${chars[x]}${A.rst}` : `${A.dim}${chars[x]}${A.rst}`;
+        }
+        lines.push(`     ${conn}`);
+      }
+    }
+
+    const viewBudget = Math.max(8, maxRows - 3);
+    if (T.overlayCursor < 0) {
+      T.overlayCursor = focusLineIdx >= 0 ? focusLineIdx : Math.max(0, lines.length - 1);
+    }
+    T.overlayMaxLines = lines.length;
+    const win = sliceWindow(lines.length, T.overlayCursor, viewBudget);
     out.push(...lines.slice(win.start, win.end));
-    out.push(`${A.dim}M=${L("怪", "Mon")} E=${L("精", "Elt")} +=${L("火", "Rest")} $=${L("商", "Shop")} T=${L("箱", "Trs")} ?=${L("事", "Evt")} B=Boss${A.rst}`);
+    out.push(`${A.dim}M=${L("怪", "Mon")} E=${L("精", "Elt")} +=${L("火", "Rest")} $=${L("商", "Shop")} T=${L("箱", "Trs")} ?=${L("事", "Evt")} B=Boss · [${L("亮=可达", "Bright=Reachable")}]${A.rst}`);
     return out;
   }
 
@@ -1045,32 +1230,59 @@ function buildLeftLines(leftW, maxRows) {
   const st = T.st;
   const p = st.player || {};
   const ctx = st.context || {};
-  const extras = [];
-  if (p.stars != null && p.stars > 0) extras.push(`${A.brightYellow}★${p.stars}${A.rst}`);
-  if (Array.isArray(p.orbs) && p.orbs.length) extras.push(`${A.brightCyan}${L("球", "Orbs")}:${p.orbs.map((o) => o.name || o.id).join(",")}${A.rst}`);
-  if (p.arrows != null) extras.push(`${A.brightGreen}${L("箭", "Arr")}:${p.arrows}${A.rst}`);
+  const energy = st.energy ?? p.energy;
+  const maxEnergy = st.max_energy ?? p.max_energy;
+  const roundNum = st.round ?? ctx.round;
+  const blockVal = p.block ?? st.block ?? 0;
+  const starsVal = st.stars ?? p.stars;
+  const orbsArr = Array.isArray(st.orbs) ? st.orbs : (Array.isArray(p.orbs) ? p.orbs : null);
+  const ostyObj = st.osty ?? p.osty;
+  const arrowsArr = Array.isArray(st.arrows) ? st.arrows : null;
+  const availArrows = st.available_arrows ?? (arrowsArr ? arrowsArr.filter((a) => a.available).length : p.arrows);
+  const totalArrows = st.arrow_slots ?? (arrowsArr ? arrowsArr.length : null);
+
+  const combatBar = [];
+  if (st.decision === "combat_play" && roundNum != null) {
+    combatBar.push(`${A.dim}R${roundNum}${A.rst}`);
+  }
+  if (energy != null) {
+    combatBar.push(`${A.bold}${A.brightGreen}${L("能 ", "E ")}${energy}/${maxEnergy ?? "?"}${A.rst}`);
+  }
+  if (blockVal > 0) {
+    combatBar.push(`${A.brightCyan}${L("挡", "Blk ")}${blockVal}${A.rst}`);
+  }
+  if (starsVal != null && starsVal > 0) {
+    combatBar.push(`${A.brightYellow}★${starsVal}${A.rst}`);
+  }
+  if (orbsArr && orbsArr.length) {
+    const slotTag = st.orb_slots ? `(${orbsArr.length}/${st.orb_slots})` : "";
+    combatBar.push(`${A.brightCyan}${L("球", "Orbs")}${slotTag}:${orbsArr.map((o) => o.name || o.type || o.id).join(",")}${A.rst}`);
+  }
+  if (ostyObj && ostyObj.alive !== false && ostyObj.hp != null) {
+    combatBar.push(`${A.magenta}${ostyObj.name || "Osty"} ${ostyObj.hp}/${ostyObj.max_hp}${ostyObj.block ? `+${ostyObj.block}b` : ""}${A.rst}`);
+  }
+  if (availArrows != null) {
+    combatBar.push(`${A.brightGreen}${L("箭", "Arr")}:${availArrows}${totalArrows != null ? `/${totalArrows}` : ""}${A.rst}`);
+  }
 
   out.push(
     `${A.bold}${p.name || p.character || T.cfg.character}${A.rst} ${A.dim}Act${ctx.act ?? 1}·F${ctx.floor ?? 0}·A${ctx.ascension ?? T.cfg.ascension}${A.rst}  ` +
-      `${A.brightRed}HP ${p.hp ?? "?"}/${p.max_hp ?? "?"}${A.rst}  ${A.brightYellow}$${p.gold ?? 0}${A.rst}` +
-      (p.block ? `  ${A.brightCyan}${L("挡", "Blk ")}${p.block}${A.rst}` : "") +
-      (p.energy != null ? `  ${A.brightGreen}${L("能 ", "E ")}${p.energy}/${p.max_energy}${A.rst}` : "") +
-      (extras.length ? "  " + extras.join(" ") : "")
+      `${A.brightRed}HP ${p.hp ?? "?"}/${p.max_hp ?? "?"}${A.rst}  ${A.brightYellow}$${p.gold ?? 0}${A.rst}`
   );
+  if (combatBar.length) {
+    out.push(...wrapAnsiItems("", combatBar, "  ", leftW - 1, 2));
+  }
   if (Array.isArray(p.powers) && p.powers.length) {
-    out.push(`${A.dim}${L("状态:", "Buffs:")}${A.rst} ` + p.powers.map((pw) => `${A.cyan}${pw.name}${pw.amount != null ? "×" + pw.amount : ""}${A.rst}`).join(" "));
+    const pwItems = p.powers.map((pw) => `${A.cyan}${pw.name}${pw.amount != null ? "×" + pw.amount : ""}${A.rst}`);
+    out.push(...wrapAnsiItems(`${A.dim}${L("状态:", "Buffs:")}${A.rst} `, pwItems, " ", leftW - 1, 2));
   }
   if (p.relics?.length) {
-    out.push(
-      `${A.dim}${L("遗物:", "Relics:")}${A.rst} ` +
-        p.relics.map((r) => `${A.yellow}${r.name}${r.show_counter ? `[${r.counter}]` : ""}${A.rst}`).join(" · ")
-    );
+    const relItems = p.relics.map((r) => `${A.yellow}${r.name}${r.show_counter ? `[${r.counter}]` : ""}${A.rst}`);
+    out.push(...wrapAnsiItems(`${A.dim}${L("遗物:", "Relics:")}${A.rst} `, relItems, " · ", leftW - 1, 3));
   }
   if (p.potions?.length) {
-    out.push(
-      `${A.dim}${L("药水(P):", "Potions(P):")}${A.rst} ` +
-        p.potions.map((pt, i) => `${A.brightMagenta}[P${i + 1}]${pt.name}${A.rst}`).join(" · ")
-    );
+    const potItems = p.potions.map((pt, i) => `${A.brightMagenta}[P${i + 1}]${pt.name}${A.rst}`);
+    out.push(...wrapAnsiItems(`${A.dim}${L("药水(P):", "Potions(P):")}${A.rst} `, potItems, " · ", leftW - 1, 2));
   }
   out.push(`${A.dim}${"─".repeat(Math.max(20, leftW - 2))}${A.rst}`);
   if (T.upgradeNotice) {
@@ -1278,7 +1490,14 @@ function renderScreen() {
   const split = cols >= 88;
   const leftW = split ? Math.floor(cols * 0.54) : cols - 2;
   const rightW = split ? cols - leftW - 3 : cols - 2;
-  const maxBodyRows = Math.max(12, rows - 5);
+  const keyItems = isEn()
+    ? ["[↑/↓]Peek", "[1-9/↵]Act", "[0]Skip", "[e]End", "[t]Tgt", "[P]Pot", "[d]Deck", "[m]Map", "[p]Piles", "[u/r/b]Undo/Retry/Back", "[:]Cmd", "[Esc]Boss", "[q]Quit"]
+    : ["[↑/↓]透视", "[1-9/↵]执行", "[0]跳过", "[e]结束", "[t]目标", "[P]药水", "[d]牌组", "[m]全图", "[p]牌堆", "[u/r/b]撤/重/退", "[:]命令", "[Esc]老板键", "[q]退出"];
+  const footerLines = T.cmdMode
+    ? [`${A.brightYellow}:${A.rst} ${T.cmdBuf}${A.inv} ${A.rst}  ${A.dim}(${L("Enter 执行 · Esc 取消", "Enter run · Esc cancel")})${A.rst}`]
+    : wrapAnsiItems("", keyItems.map((k) => `${A.dim}${k}${A.rst}`), " ", cols - 1, 2);
+
+  const maxBodyRows = Math.max(12, rows - 4 - footerLines.length);
 
   const left = buildLeftLines(leftW, maxBodyRows);
   const right = [
@@ -1302,18 +1521,10 @@ function renderScreen() {
     body.push(...left.map((l) => truncateAnsi(l, leftW)), `${A.dim}${"─".repeat(leftW)}${A.rst}`, ...right.slice(0, 10).map((l) => truncateAnsi(l, rightW)));
   }
 
-  const footer = T.cmdMode
-    ? `${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n${A.brightYellow}:${A.rst} ${T.cmdBuf}${A.inv} ${A.rst}  ${A.dim}(${L("Enter 执行 · Esc 取消", "Enter run · Esc cancel")})${A.rst}`
-    : `${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n` +
-      `${A.dim}${truncateAnsi(
-        L(
-          "[↑/↓] 透视 [1-9/Enter] 执行 [0] 跳过/离开 [e] 结束 [t] 目标 [P] 药水 [d] 牌组 [m] 全图 [p] 牌堆 [u/r/b] 撤/重/退 [:] 命令 [Esc] 老板键 [q] 退出",
-          "[↑/↓] Peek [1-9/Enter] Act [0] Skip/Leave [e] End [t] Target [P] Potions [d] Deck [m] Map [p] Piles [u/r/b] Undo/Retry/Back [:] Cmd [Esc] Boss [q] Quit"
-        ),
-        cols - 1
-      )}${A.rst}`;
+  const fullRule = `${A.dim}${"─".repeat(Math.max(20, cols - 1))}${A.rst}`;
+  const footer = `${fullRule}\n${footerLines.join("\n")}`;
 
-  return `${A.cls}${truncateAnsi(hdr, cols - 1)}\n${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n${body.join("\n")}\n${footer}\n`;
+  return `${A.cls}${truncateAnsi(hdr, cols - 1)}\n${fullRule}\n${body.join("\n")}\n${footer}\n`;
 }
 
 async function draw() {
@@ -1753,7 +1964,7 @@ async function main() {
       if (key?.name === "down" || str === "j") {
         const maxLen = T.overlay === "deck" ? (T.st?.player?.deck?.length || 1)
           : T.overlay === "potions" ? (T.st?.player?.potions?.length || 1)
-          : 40;
+          : (T.overlayMaxLines || 60);
         T.overlayCursor = Math.min(Math.max(0, maxLen - 1), T.overlayCursor + 1);
         await draw();
         return;
@@ -1874,7 +2085,7 @@ async function main() {
     } else if (str === "m" && T.phase === "play" && T.st) {
       T.overlayData = await engine.handleCommand({ cmd: "get_map" });
       T.overlay = "map";
-      T.overlayCursor = 0;
+      T.overlayCursor = -1;
     } else if (str === "u") {
       const r = await engine.handleCommand({ cmd: "undo" });
       applyState(r, L("已撤回上一步", "Undid last step"));
